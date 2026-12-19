@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-19
+
 ### Fixed
 
 - A target that answers every unknown path with the application page no longer produces a
@@ -90,5 +92,6 @@ All notable changes to this project are documented here. The format follows
   an App Router deployment served by Turbopack is best effort.
 - Credentials are never written to a report; only header names and cookie counts are recorded.
 
-[Unreleased]: https://github.com/Mehran-Seifalinia/NextHawk/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Mehran-Seifalinia/NextHawk/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.1.0

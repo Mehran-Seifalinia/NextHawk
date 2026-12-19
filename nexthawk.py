@@ -16,7 +16,7 @@ Generated from nexthawk/ by scripts/build_standalone.py. Do not edit by hand.
 
 from __future__ import annotations
 
-__version__ = '0.1.0'
+__version__ = '0.1.1'
 TOOL_NAME = "NextHawk"
 BANNER = f"{TOOL_NAME} v{__version__} - Next.js security scanner"
 
@@ -357,7 +357,7 @@ class SafetyPolicy:
     max_requests_per_second: float = 5.0
     timeout: float = 10.0
     follow_redirects: bool = False
-    user_agent: str = "NextHawk/0.1.0 (+https://github.com/Mehran-Seifalinia/NextHawk)"
+    user_agent: str = "NextHawk/0.1.1 (+https://github.com/Mehran-Seifalinia/NextHawk)"
     dry_run: bool = False
 
     def require_intrusive(self, probe_name: str) -> None:
@@ -3371,7 +3371,7 @@ def fetch_recent(keyword: str = DEFAULT_KEYWORD, days: int = 120) -> list[dict[s
         "pubEndDate": end.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
         "resultsPerPage": "100",
     }
-    headers = {"User-Agent": "NextHawk/0.1.0"}
+    headers = {"User-Agent": "NextHawk/0.1.1"}
     api_key = os.environ.get("NVD_API_KEY")
     if api_key:
         headers["apiKey"] = api_key
