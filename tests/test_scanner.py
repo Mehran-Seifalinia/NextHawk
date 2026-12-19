@@ -167,3 +167,49 @@ def test_scope_blocks_foreign_host() -> None:
         client_scope = Scope.from_target(site.url)
     with pytest.raises(ScopeError):
         client_scope.check("https://example.org/")
+
+
+def _probe(site: FakeNextSite, function, cve_id: str):
+    from nexthawk.cve import AdvisoryDatabase
+    from nexthawk.http import HttpClient
+
+    advisory = AdvisoryDatabase.load().get(cve_id)
+    assert advisory is not None
+    client = HttpClient(
+        base_url=site.url,
+        scope=Scope.from_target(site.url),
+        policy=SafetyPolicy(force_private=True, max_requests_per_second=0, timeout=5.0),
+    )
+    return function(client, advisory)
+
+
+def test_error_page_xss_probe_detects_reflected_markup() -> None:
+    from nexthawk.checks.cve_checks import probe_error_page_xss
+
+    with FakeNextSite(FakeNextConfig(reflected_error_page=True)) as site:
+        outcome = _probe(site, probe_error_page_xss, "CVE-2018-18282")
+    assert outcome.verdict is Verdict.VULNERABLE
+
+
+def test_error_page_xss_probe_clears_an_escaping_target() -> None:
+    from nexthawk.checks.cve_checks import probe_error_page_xss
+
+    with FakeNextSite() as site:
+        outcome = _probe(site, probe_error_page_xss, "CVE-2018-18282")
+    assert outcome.verdict is not Verdict.VULNERABLE
+
+
+def test_static_traversal_probe_detects_an_escape() -> None:
+    from nexthawk.checks.cve_checks import probe_static_traversal
+
+    with FakeNextSite(FakeNextConfig(static_traversal=True)) as site:
+        outcome = _probe(site, probe_static_traversal, "CVE-2017-16877")
+    assert outcome.verdict is Verdict.VULNERABLE
+
+
+def test_static_traversal_probe_clears_a_rejecting_target() -> None:
+    from nexthawk.checks.cve_checks import probe_static_traversal
+
+    with FakeNextSite() as site:
+        outcome = _probe(site, probe_static_traversal, "CVE-2017-16877")
+    assert outcome.verdict is Verdict.NOT_VULNERABLE

@@ -129,6 +129,11 @@ def _cve_to_finding(result, fingerprint: Fingerprint) -> Finding:
         tags=list(advisory.tags),
         evidence=[Evidence(**item) for item in result.evidence],
     )
+    if advisory.detection_idea:
+        finding.tags = list(dict.fromkeys([*finding.tags, "has-detection-idea"]))
+        finding.evidence.append(
+            Evidence(note=f"Manual verification path: {advisory.detection_idea}")
+        )
     if result.reason:
         finding.false_positive_notes = result.reason
     if vulnerable and suggested:

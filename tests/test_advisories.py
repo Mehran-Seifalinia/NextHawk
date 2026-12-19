@@ -69,6 +69,24 @@ def test_curated_probe_survives_the_build() -> None:
     assert advisory.detection.get("marker_header") == "x-middleware-subrequest"
 
 
+def test_every_advisory_carries_a_manual_detection_idea() -> None:
+    """A version-only advisory must still tell a human how to verify it."""
+    missing = [item.id for item in DB.advisories if not item.detection_idea]
+    assert missing == [], f"advisories without a detection idea: {missing}"
+
+
+def test_active_probes_are_registered() -> None:
+    from nexthawk.checks.cve_checks import PROBES
+
+    referenced = {
+        (item.detection or {}).get("type")
+        for item in DB.advisories
+        if (item.detection or {}).get("type") not in {None, "version_only"}
+    }
+    unregistered = referenced - set(PROBES)
+    assert unregistered == set(), f"detection types without a probe: {unregistered}"
+
+
 def test_advisory_without_a_range_matches_nothing() -> None:
     """An NVD entry synced without an affected range must not match every version."""
     from nexthawk.cve import Advisory

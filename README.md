@@ -19,7 +19,8 @@ Generic scanners send a list of paths and stop. NextHawk understands how Next.js
 | Misconfigurations | Security headers, cookie flags, CORS, verbose stack traces, exposed dev server, public source maps |
 | SSRF | Image optimiser reachability and Host-header based Server Action SSRF, reported in their own category |
 | Best practices | Next.js production guidance: `poweredByHeader`, `productionBrowserSourceMaps`, HSTS, `Cache-Control`, nonce-based CSP, route-level authorization |
-| Reporting | JSON and Markdown with evidence, remediation, references and copy-paste POC commands, whether the target is vulnerable or not |
+| Reporting | JSON, Markdown and SARIF with evidence, remediation, references and copy-paste POC commands, whether the target is vulnerable or not |
+| Terminal | Coloured summary table via `rich`, with a plain fallback for CI and `--no-color` |
 
 ## Install
 
@@ -58,6 +59,9 @@ cve verdict : 1 vulnerable, 1 reported
 report      : reports/nexthawk.json
 report      : reports/nexthawk.md
 ```
+
+Add `--format json,md,sarif` to also produce a SARIF 2.1.0 log that GitHub code scanning
+accepts. Use `--no-color` for a plain-text summary in CI logs.
 
 Every finding answers four questions: what was observed, why it matters, how to fix it, and
 how to reproduce it. Findings are grouped by category, so a reviewer sees `cve`, `misconfig`,
@@ -123,6 +127,16 @@ A verdict is `vulnerable` only when the evidence supports it:
 - the live probe confirms the behaviour, or the advisory has no probe and the version is a
   firm match.
 
+Eight advisories ship with a live, non-destructive probe: the middleware bypass
+(`CVE-2025-29927`), Host-header SSRF (`CVE-2024-34351`), cache header observation
+(`CVE-2024-46982`), image-optimiser reachability (`CVE-2024-47831`), reflected error-page
+XSS (`CVE-2018-18282`, `CVE-2022-23646`) and static-namespace traversal (`CVE-2017-16877`,
+`CVE-2018-6184`). Each probe compares two responses and never writes data.
+
+Advisories without a safe probe still carry a `detection_idea`: the concrete manual
+verification path from the advisory research, which the report prints under the evidence so
+a reviewer can confirm the result by hand.
+
 If the version cannot be determined, every advisory is reported as `inconclusive` instead
 of guessing. If a confirming probe would change state, it is skipped unless
 `--allow-intrusive` is passed, and the finding explains that the range matched but the
@@ -152,7 +166,7 @@ the tag `unreviewed` so that a human can add a real probe.
 
 | Check | Flag | What it inspects |
 | --- | --- | --- |
-| `paths` | `--checks paths` | Next.js specific files and endpoints |
+| `paths` | `--checks paths` | 38 Next.js specific files and endpoints |
 | `misconfig` | `--checks misconfig` | Headers, cookies, CORS, error verbosity, dev mode, source maps |
 | `cve` | `--checks cve` | Advisory ranges plus live probes |
 | `best-practice` | `--checks best-practice` | Production guidance from the Next.js documentation |
@@ -207,6 +221,9 @@ becomes flagged again, so a bad rebuild cannot ship silently. See
 2. If the advisory needs a live probe, implement it in `nexthawk/checks/cve_checks.py` and
    register it in `PROBES`.
 3. Add a pytest case against `examples/fake_next_site.py` so the behaviour stays verifiable.
+
+`tests/test_advisories.py` also asserts that every detection type used in the database has a
+registered probe, and that every advisory carries a manual detection idea.
 
 ## License
 

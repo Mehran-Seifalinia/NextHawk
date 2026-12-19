@@ -61,8 +61,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--format",
         dest="formats",
         default="json,md",
-        help="comma separated report formats: json, md (default: json,md)",
+        help="comma separated report formats: json, md, sarif (default: json,md)",
     )
+    scan.add_argument("--no-color", action="store_true", help="disable coloured terminal output")
     scan.add_argument("--version-override", dest="version_override", default=None,
                       help="force the Next.js version when fingerprinting is ambiguous")
     scan.add_argument("--db", dest="db_path", default=None, help="path to an advisory database file")
@@ -183,7 +184,9 @@ def _cmd_scan(args: argparse.Namespace, logger: logging.Logger) -> int:
         return EXIT_ERROR
 
     outputs = render(report, Path(args.output), [fmt.strip() for fmt in args.formats.split(",")])
-    _print_summary(report, logger)
+    from nexthawk.console import render_console
+
+    render_console(report, plain=args.no_color)
     for path in outputs:
         print(f"report      : {path}")
 

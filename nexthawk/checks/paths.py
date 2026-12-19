@@ -106,6 +106,18 @@ def _path_of(url: str) -> str:
     return parsed.path or "/"
 
 
+def _looks_like_artifact(body: str, spec: PathSpec) -> bool:
+    """True when a short body still looks like leaked file content."""
+    if spec.path.endswith((".map", ".json")):
+        stripped = body.strip()
+        return stripped.startswith(("{", "["))
+    if spec.path.endswith((".js", ".mjs")):
+        return any(token in body for token in ("module.exports", "export ", "function"))
+    if spec.path.startswith("/.env"):
+        return _ENV_RE.search(body) is not None
+    return False
+
+
 def classify(record: ResponseRecord, spec: PathSpec) -> Finding | None:
     """Turn a probe into a finding, suppressing generic 404s."""
     if record.error or record.status is None:
@@ -116,11 +128,21 @@ def classify(record: ResponseRecord, spec: PathSpec) -> Finding | None:
     # error, not an exposed path, so it is not reported as a discovery.
     if 500 <= record.status < 600:
         return None
+    # A redirect or a client error only proves that something answered. It does
+    # not prove that a file or route is exposed, so those are not findings.
+    if 300 <= record.status < 400:
+        return None
+    if 400 <= record.status < 500 and not record.text.strip():
+        return None
     if record.status in {401, 403} and spec.severity.rank <= Severity.LOW.rank:
         return None
 
     body = record.text or ""
     lowered = body.lower()
+    # A short error payload ("Bad request", "INVALID_IMAGE_OPTIMIZE_REQUEST") is
+    # a rejection, not exposure, regardless of the configured severity.
+    if record.status >= 400 and len(body.strip()) < 120 and not _looks_like_artifact(body, spec):
+        return None
     evidence = [
         Evidence(
             request=f"{spec.method} {record.url}",

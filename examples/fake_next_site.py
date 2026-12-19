@@ -27,6 +27,8 @@ class FakeNextConfig:
     dev_mode: bool = False
     expose_source_map: bool = False
     expose_env: bool = False
+    reflected_error_page: bool = False
+    static_traversal: bool = False
     missing_headers: list[str] = field(
         default_factory=lambda: [
             "content-security-policy",
@@ -152,6 +154,16 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/build-manifest.json":
             self._send(200, json.dumps({"pages": {"/": ["static/chunks/main.js"]}}),
                        {"Content-Type": "application/json"})
+            return
+        if config.static_traversal and "package.json" in self.path:
+            self._send(200, json.dumps({"dependencies": {"next": config.version}}),
+                       {"Content-Type": "application/json"})
+            return
+        if config.reflected_error_page and "nexthawkxssprobe" in self.path:
+            self._send(404, f"<html><body>Not found: <img src=x></body></html>")
+            return
+        if "/_next/static/" in self.path and "package.json" in self.path:
+            self._send(404, "not found")
             return
         self._send(404, "This page could not be found")
 

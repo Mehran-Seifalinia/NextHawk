@@ -133,23 +133,144 @@ paths:
     description: NextAuth provider list; discloses which identity providers are configured.
     intrusive: false
 
+  - path: /_vercel/insights/script.js
+    method: GET
+    category: sensitive_path
+    severity: info
+    description: Vercel insights script; confirms hosting on Vercel.
+    intrusive: false
+
+  - path: /_next/static/chunks/polyfills.js
+    method: GET
+    category: sensitive_path
+    severity: info
+    description: Polyfill chunk; its hash identifies the release line.
+    intrusive: false
+
+  - path: /_next/static/chunks/main-app.js
+    method: GET
+    category: sensitive_path
+    severity: info
+    description: App Router entry chunk; presence confirms the App Router build.
+    intrusive: false
+    router: app
+
+  - path: /_next/static/chunks/main.js
+    method: GET
+    category: sensitive_path
+    severity: info
+    description: Pages Router entry chunk; presence confirms the Pages Router build.
+    intrusive: false
+    router: pages
+
+  - path: /_next/static/chunks/framework.js
+    method: GET
+    category: sensitive_path
+    severity: info
+    description: React framework chunk shared by the page bundles.
+    intrusive: false
+
+  - path: /manifest.json
+    method: GET
+    category: sensitive_path
+    severity: info
+    description: Web app manifest; reveals the product name, icons and display mode.
+    intrusive: false
+
   - path: /robots.txt
     method: GET
     category: sensitive_path
     severity: info
-    description: Robots file; frequently lists disallowed administrative paths.
+    description: Robots file; frequently lists administrative paths that the owner tried to hide.
     intrusive: false
 
   - path: /sitemap.xml
     method: GET
     category: sensitive_path
     severity: info
-    description: Sitemap; useful for discovering routes to test.
+    description: Sitemap; provides real routes to test instead of guessing them.
     intrusive: false
 
-  - path: /_vercel/insights/script.js
+  - path: /_next/static/media/
+    method: GET
+    category: info_disclosure
+    severity: low
+    description: Static media directory; a directory listing exposes every bundled asset.
+    intrusive: false
+
+  - path: /.next/server/app/page.js
+    method: GET
+    category: info_disclosure
+    severity: high
+    description: Compiled server component; should never be reachable over HTTP.
+    intrusive: false
+
+  - path: /.next/server/middleware-manifest.json
+    method: GET
+    category: info_disclosure
+    severity: high
+    description: Middleware manifest; reveals which paths are protected and how.
+    intrusive: false
+
+  - path: /.next/static/
+    method: GET
+    category: info_disclosure
+    severity: medium
+    description: Raw build output directory; should be outside the document root.
+    intrusive: false
+
+  - path: /next-env.d.ts
+    method: GET
+    category: info_disclosure
+    severity: low
+    description: TypeScript environment declarations shipped into the source tree.
+    intrusive: false
+
+  - path: /package.json
+    method: GET
+    category: info_disclosure
+    severity: high
+    description: Package manifest; exposes the exact next version and every dependency.
+    intrusive: false
+
+  - path: /package-lock.json
+    method: GET
+    category: info_disclosure
+    severity: high
+    description: Lockfile; exposes the exact dependency tree and resolved versions.
+    intrusive: false
+
+  - path: /public/.git/HEAD
+    method: GET
+    category: info_disclosure
+    severity: critical
+    description: Git metadata inside the served directory; full source history can be reconstructed.
+    intrusive: false
+
+  - path: /api/graphql
+    method: OPTIONS
+    category: sensitive_path
+    severity: low
+    description: GraphQL endpoint; checks whether introspection is answered to the public.
+    intrusive: false
+
+  - path: /_next/image
+    method: GET
+    category: ssrf
+    severity: low
+    description: Image optimisation endpoint reached without parameters.
+    intrusive: false
+
+  - path: /api/revalidate
+    method: GET
+    category: sensitive_path
+    severity: medium
+    description: On-demand revalidation route; exposes whether ISR can be triggered remotely.
+    intrusive: false
+
+  - path: /api/health
     method: GET
     category: sensitive_path
     severity: info
-    description: Vercel insights script; confirms hosting on Vercel.
+    description: Health route; common in Next.js deployments and may leak build metadata.
     intrusive: false

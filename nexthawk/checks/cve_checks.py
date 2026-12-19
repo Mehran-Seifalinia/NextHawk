@@ -169,6 +169,97 @@ def probe_host_header_ssrf(client: HttpClient, advisory: Advisory) -> ProbeOutco
     )
 
 
+_XSS_MARKER = "nexthawkxssprobe"
+
+
+def probe_error_page_xss(client: HttpClient, advisory: Advisory) -> ProbeOutcome:
+    """CVE-2018-18282 family: is the request path reflected into the error page unescaped?
+
+    The probe sends a path that contains a harmless marker inside HTML syntax and
+    checks whether the server echoes it back without escaping. No script is
+    executed and nothing is stored; a reflected marker is the only signal.
+    """
+    payload = f"/{_XSS_MARKER}%3Cimg%20src%3Dx%3E"
+    probe = client.get(payload)
+    if probe.error:
+        return ProbeOutcome(Verdict.INCONCLUSIVE, Confidence.TENTATIVE, "Error page unreachable.")
+    body = probe.text or ""
+    if f"<img src=x>" in body:
+        return ProbeOutcome(
+            verdict=Verdict.VULNERABLE,
+            confidence=Confidence.CONFIRMED,
+            reason=(
+                "The error page reflected the request path as live markup instead of "
+                "HTML-escaping it."
+            ),
+            evidence=[
+                {
+                    "request": f"GET {payload}",
+                    "response": "response contained a live <img src=x> element",
+                    "note": "reflected markup, no script executed",
+                }
+            ],
+        )
+    if _XSS_MARKER in body:
+        return ProbeOutcome(
+            verdict=Verdict.NOT_VULNERABLE,
+            confidence=Confidence.FIRM,
+            reason="The marker was reflected but HTML-escaped, so the error page is safe.",
+            evidence=[
+                {
+                    "request": f"GET {payload}",
+                    "response": "marker present but escaped",
+                    "note": "",
+                }
+            ],
+        )
+    return ProbeOutcome(
+        verdict=Verdict.INCONCLUSIVE,
+        confidence=Confidence.TENTATIVE,
+        reason="The error page did not reflect the request path at all.",
+    )
+
+
+def probe_static_traversal(client: HttpClient, advisory: Advisory) -> ProbeOutcome:
+    """Directory traversal in the static namespace without reading a real secret.
+
+    The probe walks up from a static path towards a file that must exist and must
+    not be served over HTTP. A 200 with file content is the signal; a 400/404 is
+    the expected safe answer.
+    """
+    traversal = "/_next/static/..%2f..%2fpackage.json"
+    probe = client.get(traversal)
+    if probe.error:
+        return ProbeOutcome(Verdict.INCONCLUSIVE, Confidence.TENTATIVE, "Static namespace unreachable.")
+    body = probe.text or ""
+    if probe.status == 200 and '"dependencies"' in body:
+        return ProbeOutcome(
+            verdict=Verdict.VULNERABLE,
+            confidence=Confidence.CONFIRMED,
+            reason="A traversal path escaped the static directory and returned package.json.",
+            evidence=[
+                {
+                    "request": f"GET {traversal}",
+                    "response": probe.describe(200),
+                    "note": "package.json content returned",
+                }
+            ],
+        )
+    if probe.status in {400, 403, 404}:
+        return ProbeOutcome(
+            verdict=Verdict.NOT_VULNERABLE,
+            confidence=Confidence.FIRM,
+            reason=f"The traversal attempt was rejected with HTTP {probe.status}.",
+            evidence=[{"request": f"GET {traversal}", "response": probe.describe(120), "note": ""}],
+        )
+    return ProbeOutcome(
+        verdict=Verdict.INCONCLUSIVE,
+        confidence=Confidence.TENTATIVE,
+        reason=f"Traversal returned HTTP {probe.status}, which needs manual review.",
+        evidence=[{"request": f"GET {traversal}", "response": probe.describe(120), "note": ""}],
+    )
+
+
 def Confident() -> Confidence:
     """Small alias used above to keep probe bodies readable."""
     return Confidence.TENTATIVE
@@ -180,6 +271,8 @@ PROBES = {
     "image_optimizer": probe_image_ssrf,
     "cache_header": probe_cache_header,
     "host_header_ssrf": probe_host_header_ssrf,
+    "error_page_xss": probe_error_page_xss,
+    "static_traversal": probe_static_traversal,
 }
 
 

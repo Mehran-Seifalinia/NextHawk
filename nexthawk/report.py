@@ -245,6 +245,80 @@ def render(report: Report, output: Path, formats: list[str]) -> list[Path]:
             produced.append(render_json(report, output.with_suffix(".json")))
         elif fmt in {"md", "markdown"}:
             produced.append(render_markdown(report, output.with_suffix(".md")))
+        elif fmt == "sarif":
+            produced.append(render_sarif(report, output.with_suffix(".sarif")))
         else:
             raise ValueError(f"unsupported report format: {fmt}")
     return produced
+
+
+_SARIF_LEVEL = {
+    Severity.CRITICAL: "error",
+    Severity.HIGH: "error",
+    Severity.MEDIUM: "warning",
+    Severity.LOW: "note",
+    Severity.INFO: "note",
+}
+
+
+def render_sarif(report: Report, path: Path) -> Path:
+    """Render a SARIF 2.1.0 log for GitHub code scanning."""
+    rules: dict[str, dict[str, Any]] = {}
+    results: list[dict[str, Any]] = []
+    for finding in report.findings:
+        if finding.id not in rules:
+            rules[finding.id] = {
+                "id": finding.id,
+                "name": finding.title[:60].replace(" ", "_"),
+                "shortDescription": {"text": finding.title},
+                "fullDescription": {"text": finding.description or finding.title},
+                "helpUri": finding.references[0] if finding.references else report.target,
+                "properties": {
+                    "category": finding.category.value,
+                    "severity": finding.severity.value,
+                    "confidence": finding.confidence.value,
+                    "tags": finding.tags,
+                },
+            }
+        message = finding.description or finding.title
+        if finding.verdict:
+            message = f"[{finding.verdict.value}] {message}"
+        results.append(
+            {
+                "ruleId": finding.id,
+                "level": _SARIF_LEVEL.get(finding.severity, "note"),
+                "message": {"text": message[:1000]},
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": report.target},
+                        }
+                    }
+                ],
+                "properties": {
+                    "cve_id": finding.cve_id,
+                    "cvss": finding.cvss,
+                    "verdict": finding.verdict.value if finding.verdict else None,
+                },
+            }
+        )
+    payload = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "NextHawk",
+                        "version": __version__,
+                        "informationUri": "https://github.com/Mehran-Seifalinia/NextHawk",
+                        "rules": list(rules.values()),
+                    }
+                },
+                "results": results,
+            }
+        ],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    return path

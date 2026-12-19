@@ -130,5 +130,23 @@ advisories:
       - https://github.com/advisories/GHSA-fmvm-x8mv-47mj
       - https://nvd.nist.gov/vuln/detail/CVE-2022-23646
     detection:
-      type: version_only
+      type: error_page_xss
     tags: [image, xss, github-advisory]
+
+  - id: CVE-2018-18282
+    cve_id: CVE-2018-18282
+    category: xss
+    detection:
+      type: error_page_xss
+
+  - id: CVE-2017-16877
+    cve_id: CVE-2017-16877
+    category: path_traversal
+    detection:
+      type: static_traversal
+
+  - id: CVE-2018-6184
+    cve_id: CVE-2018-6184
+    category: path_traversal
+    detection:
+      type: static_traversal

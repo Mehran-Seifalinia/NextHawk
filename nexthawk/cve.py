@@ -60,6 +60,7 @@ class Advisory:
     cvss_vector: str | None = None
     category: str = "cve"
     detection: dict[str, Any] = field(default_factory=dict)
+    detection_idea: str = ""
     tags: list[str] = field(default_factory=list)
 
     @property
@@ -125,6 +126,7 @@ class Advisory:
             cvss_vector=raw.get("cvss_vector"),
             category=str(raw.get("category", "cve")),
             detection=dict(raw.get("detection") or {}),
+            detection_idea=str(raw.get("detection_idea", "")),
             tags=[str(item) for item in raw.get("tags", [])],
         )
 
