@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-19
+
+### Fixed
+
+- A truncated gzip stream raised `EOFError` and aborted the scan during
+  fingerprinting. Bodies are now decoded defensively: a broken stream falls back to
+  the raw bytes, and a body whose header says gzip but which is not compressed is
+  read as-is.
+- The response cap was applied to the compressed bytes, so a 207 KB gzip page was cut
+  before inflating, the decode failed, and the fingerprint saw an empty document.
+  On a real target this hid the `polyfills` hash and left the version unknown; the
+  same site is now identified as Next.js `15.5.4` on the App Router. The cap now
+  applies to the decoded document.
+
 ## [0.2.0] - 2026-12-19
 
 ### Fixed
@@ -131,7 +145,8 @@ All notable changes to this project are documented here. The format follows
   an App Router deployment served by Turbopack is best effort.
 - Credentials are never written to a report; only header names and cookie counts are recorded.
 
-[Unreleased]: https://github.com/Mehran-Seifalinia/NextHawk/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Mehran-Seifalinia/NextHawk/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.2.0
 [0.1.1]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.1.0
