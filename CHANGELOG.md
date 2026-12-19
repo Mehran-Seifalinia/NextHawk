@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-19
+
+### Fixed
+
+- The redirect check reported any `Location` header on `/?next=...`, so a site that
+  redirects every request to a canonical host looked like an open redirect. The parameter
+  value must now reach the `Location` header and change it compared with a request without
+  the parameter.
+- `X-Powered-By: Next.js` no longer claims to disclose a version when the header carries
+  none.
+
+### Added
+
+- Every finding prints the exact URL, the request, the response and the reason under the
+  table, so a row is verifiable without opening the JSON. CVE findings carry the
+  fingerprint that produced them.
+- The table keeps the worst finding per category instead of filling up with CVE rows.
+
 ## [0.2.1] - 2026-12-19
 
 ### Fixed
@@ -145,7 +163,7 @@ All notable changes to this project are documented here. The format follows
   an App Router deployment served by Turbopack is best effort.
 - Credentials are never written to a report; only header names and cookie counts are recorded.
 
-[Unreleased]: https://github.com/Mehran-Seifalinia/NextHawk/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/Mehran-Seifalinia/NextHawk/compare/v0.2.2...HEAD
 [0.2.1]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.2.0
 [0.1.1]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.1.1
