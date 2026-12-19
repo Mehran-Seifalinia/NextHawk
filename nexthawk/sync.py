@@ -70,7 +70,7 @@ def fetch_recent(keyword: str = DEFAULT_KEYWORD, days: int = 120) -> list[dict[s
         "pubEndDate": end.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
         "resultsPerPage": "100",
     }
-    headers = {"User-Agent": "NextHawk/0.2.4"}
+    headers = {"User-Agent": "NextHawk/0.2.5"}
     api_key = os.environ.get("NVD_API_KEY")
     if api_key:
         headers["apiKey"] = api_key

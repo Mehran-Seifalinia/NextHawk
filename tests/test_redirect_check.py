@@ -167,3 +167,47 @@ def test_finding_evidence_carries_the_url_and_the_baseline() -> None:
     assert "app.example" in evidence.request
     assert "Location:" in evidence.response
     assert "/home/" in evidence.note
+
+
+def test_parameter_in_the_query_of_a_fixed_host_is_not_reported() -> None:
+    """The exact case reported against sso-sandbox.sandpod.ir.
+
+    The gateway always redirects to web-sso-sandbox and appends the parameter to
+    its query string, so the destination host never changes.
+    """
+    client = _StubClient(
+        {
+            "/": _redirect("https://web-sso.example?"),
+            "/?next=//nexthawk-redirect-probe.example/": _redirect(
+                "https://web-sso.example?next=//nexthawk-redirect-probe.example/"
+            ),
+        }
+    )
+    assert SsrfScanner(client)._open_redirect_candidates() == []
+
+
+def test_parameter_in_the_query_of_another_host_is_not_reported() -> None:
+    client = _StubClient(
+        {
+            "/": _redirect("https://gateway.example"),
+            "/?redirect=//nexthawk-redirect-probe.example/": _redirect(
+                "https://gateway.example/?redirect=//nexthawk-redirect-probe.example/"
+            ),
+        }
+    )
+    assert SsrfScanner(client)._open_redirect_candidates() == []
+
+
+def test_parameter_that_becomes_the_host_is_reported() -> None:
+    """A real open redirect puts the supplied host where the host belongs."""
+    client = _StubClient(
+        {
+            "/": _redirect("/home/"),
+            "/?next=//nexthawk-redirect-probe.example/": _redirect(
+                "https://nexthawk-redirect-probe.example/path"
+            ),
+        }
+    )
+    findings = SsrfScanner(client)._open_redirect_candidates()
+    assert len(findings) == 1
+    assert "nexthawk-redirect-probe.example" in findings[0].evidence[0].response

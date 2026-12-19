@@ -164,6 +164,11 @@ class SsrfScanner:
             # unrelated to it.
             if marker not in location:
                 continue
+            # The marker must reach the HOST of the destination, not only its
+            # query string. "https://gateway/?next=//evil/" still goes to
+            # gateway, so the parameter never influences where the browser lands.
+            if marker not in (urlparse(location).hostname or ""):
+                continue
             # A relative Location never leaves the origin, even when the value is
             # appended to it. "/normal/?next=//evil/" sends the browser to
             # /normal/ on the same host, which is not an open redirect.

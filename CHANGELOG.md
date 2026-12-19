@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-19
+
+### Fixed
+
+- A gateway that answered `/_next/static/chunks/webpack.js` with a `307` to a fixed host was
+  taken as proof of Next.js, so a non-Next.js SSO portal was reported as `next.js: yes` and
+  then scanned as if it were one. An asset probe now needs JavaScript content, a same-origin
+  redirect or a `401`/`403`; a redirect to another host proves nothing. On top of that, a weak
+  signal such as a `Vary` token or an RSC marker no longer counts on its own, because a gateway
+  can emit those too.
+- The redirect check reported a parameter that only reached the query string of the
+  destination. On the SSO target every request redirected to `web-sso-sandbox` with
+  `?next=//evil/` appended, so the host never changed. The marker must now appear in the
+  destination host itself.
+
+### Added
+
+- `tests/test_fingerprint.py` and `tests/test_redirect_check.py` gained eight cases pinning the
+  weak-versus-strong signal rule and the query-versus-host rule.
+
 ## [0.2.4] - 2026-12-19
 
 ### Fixed
@@ -194,7 +214,8 @@ All notable changes to this project are documented here. The format follows
   an App Router deployment served by Turbopack is best effort.
 - Credentials are never written to a report; only header names and cookie counts are recorded.
 
-[Unreleased]: https://github.com/Mehran-Seifalinia/NextHawk/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/Mehran-Seifalinia/NextHawk/compare/v0.2.5...HEAD
+[0.2.5]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.2.5
 [0.2.4]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.2.4
 [0.2.3]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.2.3
 [0.2.2]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.2.2

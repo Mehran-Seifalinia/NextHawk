@@ -73,3 +73,29 @@ def test_polyfills_hash_maps_to_version() -> None:
 
 def test_unknown_polyfills_hash_returns_none() -> None:
     assert version_from_polyfills_hash("does-not-exist") is None
+
+
+def test_a_weak_signal_alone_does_not_prove_nextjs() -> None:
+    """A gateway can echo Vary or an RSC marker on a non-Next.js site."""
+    from nexthawk.fingerprint import _has_strong_signal
+
+    assert _has_strong_signal({"vary": "RSC, Next-Router-State-Tree"}) is False
+    assert _has_strong_signal({"vary_generation": "15+"}) is False
+    assert _has_strong_signal({"rsc": "rsc link present"}) is False
+    assert _has_strong_signal({"rsc_generation": "15 or earlier"}) is False
+    assert _has_strong_signal({}) is False
+
+
+def test_a_strong_signal_proves_nextjs() -> None:
+    from nexthawk.fingerprint import _has_strong_signal
+
+    for signal in (
+        "x-powered-by",
+        "x-nextjs-cache",
+        "x-nextjs-prerender",
+        "__NEXT_DATA__",
+        "_next_static",
+        "polyfills_hash",
+        "turbopack",
+    ):
+        assert _has_strong_signal({signal: "x"}) is True, signal

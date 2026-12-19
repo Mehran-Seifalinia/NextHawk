@@ -96,9 +96,36 @@ def collect_signals(record: ResponseRecord) -> dict[str, str]:
             signals["vary_generation"] = "13-14"
     if _CLIENT_ERROR_RE.search(body):
         signals["client_error_page"] = "present"
-    if "text/x-component" in record.header("content-type") or "_rsc" in body:
-        signals["rsc"] = "present"
+    if "text/x-component" in record.header("content-type"):
+        signals["rsc"] = "component payload"
+    elif 'href="/?_rsc' in body or "?_rsc=" in body:
+        signals["rsc"] = "rsc link present"
     return signals
+
+
+# Signals that only a Next.js deployment produces. ``vary`` and a bare ``rsc``
+# marker are excluded because a gateway or a CDN can emit them too.
+_STRONG_SIGNALS = frozenset(
+    {
+        "x-powered-by",
+        "x-nextjs-cache",
+        "x-nextjs-prerender",
+        "x-nextjs-stale-time",
+        "x-nextjs-matched-path",
+        "x-middleware-rewrite",
+        "x-middleware-next",
+        "__NEXT_DATA__",
+        "_next_static",
+        "webpack_chunk",
+        "polyfills_hash",
+        "turbopack",
+    }
+)
+
+
+def _has_strong_signal(signals: dict[str, str]) -> bool:
+    """True when at least one signal can only come from Next.js."""
+    return any(name in signals for name in _STRONG_SIGNALS)
 
 
 def infer_version_from_text(text: str) -> str | None:
@@ -147,7 +174,10 @@ class Fingerprinter:
             if key.lower() in {*_SEVERITY_HEADERS, "server", "content-type", "set-cookie", "via"}
         }
         fingerprint.signals = collect_signals(root)
-        fingerprint.is_nextjs = bool(fingerprint.signals) or self._probe_static()
+        # Only a signal that Next.js itself produces proves the framework. A
+        # gateway can echo a Vary header or redirect an unknown path to a fixed
+        # host, which used to be enough to claim Next.js on a non-Next.js site.
+        fingerprint.is_nextjs = _has_strong_signal(fingerprint.signals) or self._probe_static()
         if not fingerprint.is_nextjs:
             return fingerprint
 
@@ -194,11 +224,43 @@ class Fingerprinter:
         return {}
 
     def _probe_static(self) -> bool:
+        """Confirm Next.js from an asset response, not from a redirect.
+
+        A gateway that answers every unknown path with a redirect to a fixed
+        host looks identical to a real asset route if only the status is read.
+        Only a response that actually carries JavaScript, or a redirect that
+        stays on the target host, counts as evidence.
+        """
         probe = self.client.get("/_next/static/chunks/webpack.js")
-        if probe.status in {200, 301, 302, 401, 403}:
+        if probe.error or probe.status is None:
+            return False
+        if 300 <= probe.status < 400:
+            # A redirect means nothing here. It counts only when it points back at
+            # the same host, which a real static route never needs to do.
+            location = probe.header("location").strip()
+            if not location or not self._same_origin(location):
+                return False
             return True
-        data = self.client.get("/_next/data/")
-        return bool(data.status and data.status < 500)
+        if probe.status in {401, 403}:
+            return True
+        if probe.status != 200:
+            return False
+        content_type = probe.header("content-type").lower()
+        body = probe.text or ""
+        if "javascript" in content_type or "ecmascript" in content_type:
+            return True
+        return "webpack" in body.lower() or "__next" in body.lower()
+
+    def _same_origin(self, location: str) -> bool:
+        """True when a Location header points at the scanned host."""
+        from urllib.parse import urlparse
+
+        target = urlparse(self.client.base_url).hostname or ""
+        candidate = urlparse(location).hostname or ""
+        if not candidate:
+            # A path-only location is same-origin by definition.
+            return location.startswith("/")
+        return candidate.lower() == target.lower()
 
     def _guess_version_from_assets(self, html: str) -> str | None:
         """Compare known chunk hashes when an explicit version is not published."""
