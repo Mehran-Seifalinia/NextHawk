@@ -38,6 +38,7 @@ class Report:
     finished_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     request_count: int = 0
     options: dict[str, Any] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
 
     def counts(self) -> dict[str, int]:
         counts: dict[str, int] = {}
@@ -80,6 +81,7 @@ class Report:
                 },
                 "vulnerable_cves": len(self.vulnerable_cves()),
             },
+            "notes": self.notes,
             "findings": [item.to_dict() for item in sorted(self.findings, key=lambda f: f.sort_key())],
         }
 

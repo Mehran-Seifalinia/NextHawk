@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from examples.fake_next_site import FakeNextConfig, FakeNextSite  # noqa: E402
 from nexthawk.auth import AuthConfig  # noqa: E402
-from nexthawk.models import Category, Severity, Verdict  # noqa: E402
+from nexthawk.models import Category, Verdict  # noqa: E402
 from nexthawk.policy import SafetyPolicy, Scope  # noqa: E402
 from nexthawk.scanner import Scanner, ScanOptions  # noqa: E402
 
@@ -47,14 +47,36 @@ def test_fingerprint_detects_nextjs_and_version() -> None:
     assert report.fingerprint.router == "pages"
 
 
-def test_misconfig_reports_missing_headers() -> None:
+def test_misconfig_reports_version_disclosure() -> None:
     with FakeNextSite() as site:
         report = _scan(site, checks=("misconfig",))
     ids = {finding.id for finding in report.findings}
-    assert "header:content-security-policy" in ids
-    assert "header:x-frame-options" in ids
-    # HSTS only applies to HTTPS targets, and the fake site is plain HTTP.
+    assert "header:x-powered-by" in ids
+    # Headers a reverse proxy owns are never reported.
+    assert "header:content-security-policy" not in ids
     assert "header:strict-transport-security" not in ids
+    assert "header:permissions-policy" not in ids
+
+
+def test_generic_web_server_headers_are_not_reported() -> None:
+    """Referrer-Policy, Permissions-Policy and X-Frame-Options are not Next.js.
+
+    Reporting them would describe the reverse proxy rather than the framework,
+    so the scanner deliberately stays silent about them.
+    """
+    with FakeNextSite() as site:
+        report = _scan(site, checks=("misconfig", "best-practice"))
+    ids = {finding.id for finding in report.findings}
+    for generic in (
+        "header:referrer-policy",
+        "header:permissions-policy",
+        "header:x-frame-options",
+        "header:x-content-type-options",
+        "bp:hsts",
+        "bp:nosniff",
+        "bp:csp",
+    ):
+        assert generic not in ids, f"{generic} is generic hardening, not Next.js"
 
 
 def test_powered_by_is_reported() -> None:
@@ -108,16 +130,17 @@ def test_middleware_bypass_probe_confirms_when_enabled() -> None:
     assert target[0].verdict is Verdict.VULNERABLE
 
 
-def test_unknown_version_produces_a_single_explanatory_finding() -> None:
+def test_unknown_version_is_a_note_not_a_finding() -> None:
+    """A target that hides its version is hardened, not vulnerable.
+
+    The engine must neither list one row per advisory nor invent a finding: it
+    records a note that explains why no CVE verdict was produced.
+    """
     with FakeNextSite() as site:
         report = _scan(site, checks=("cve",))
     cve_findings = [f for f in report.findings if f.category is Category.CVE]
-    assert len(cve_findings) == 1
-    finding = cve_findings[0]
-    assert finding.id == "cve:version-undetermined"
-    assert finding.verdict is None
-    # The report must not drown the operator in one row per advisory.
-    assert finding.severity is Severity.INFO
+    assert cve_findings == []
+    assert any("version was not disclosed" in note for note in report.notes)
 
 
 def test_source_map_exposure_detected() -> None:

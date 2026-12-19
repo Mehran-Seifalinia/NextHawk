@@ -295,14 +295,17 @@ class CveScanner:
             probe_type = (advisory.detection or {}).get("type", "version_only")
             probe = PROBES.get(probe_type)
             if probe is None:
+                matched = [item.to_dict() for item in advisory.ranges if item.contains(version)]
+                window = matched[0] if matched else advisory.ranges[0].to_dict()
                 results.append(
                     CveResult(
                         advisory=advisory,
                         verdict=Verdict.VULNERABLE,
                         confidence=Confidence.FIRM,
                         reason=(
-                            f"Version {version} falls inside the affected range "
-                            f"{advisory.ranges[0].to_dict()}; no independent probe exists."
+                            f"Version {version} is at or after {window.get('introduced')} and "
+                            f"before {window.get('fixed') or 'an unpatched release'}, and the "
+                            "advisory has no safe automated probe."
                         ),
                     )
                 )

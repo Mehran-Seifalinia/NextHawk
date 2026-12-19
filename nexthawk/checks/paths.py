@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from nexthawk.checks.calibration import Calibration, calibrate, looks_like_app_page
 from nexthawk.http import HttpClient, ResponseRecord
 from nexthawk.models import Category, Confidence, Evidence, Finding, Severity
 
@@ -29,10 +29,6 @@ _SECRET_HINTS = re.compile(
 # a client-rendered 404 served with 200) would otherwise produce a finding for
 # every path in the list. Two impossible paths are probed first, and any path
 # whose response matches one of them is treated as non-existent.
-_CALIBRATION_PATHS = (
-    "/nexthawk-calibration-7f3a1c9e",
-    "/nexthawk-calibration-2b8d4f11.html",
-)
 
 
 @dataclass
@@ -124,6 +120,34 @@ def _path_of(url: str) -> str:
     return parsed.path or "/"
 
 
+def _options_proves_a_route(record: ResponseRecord, calibration) -> bool:
+    """Decide whether an OPTIONS or HEAD answer proves the route exists.
+
+    A reverse proxy commonly rejects the method itself: nginx answers ``405 Not
+    Allowed`` with its own error page for any path, and some servers answer an
+    empty ``204``. Neither says anything about the application route, so an
+    answer is only accepted when it carries route-specific content.
+    """
+    if record.status is None:
+        return False
+    body = (record.text or "").strip()
+    # A proxy error page is not the application speaking.
+    if "nginx" in body.lower() or "<title>405" in body.lower():
+        return False
+    if record.status in {405, 501}:
+        return False
+    # An empty 204 or 200 is the generic answer of many servers.
+    if not body:
+        return False
+    if calibration is not None and calibration.is_generic(record):
+        return False
+    # Route-specific evidence: an Allow header, or a JSON/HTML body the
+    # application produced rather than the generic shell.
+    if record.header("allow"):
+        return True
+    return not looks_like_app_page(body)
+
+
 def _looks_like_artifact(body: str, spec: PathSpec) -> bool:
     """True when a short body still looks like leaked file content."""
     if spec.path.endswith((".map", ".json")):
@@ -135,63 +159,6 @@ def _looks_like_artifact(body: str, spec: PathSpec) -> bool:
         return _ENV_RE.search(body) is not None
     return False
 
-
-def _body_signature(record: ResponseRecord) -> str:
-    """Fingerprint a response so a catch-all document can be recognised.
-
-    Length alone is fragile because a per-request nonce changes it, so the
-    digest covers the normalised text with a few volatile tokens removed.
-    """
-    body = record.text or ""
-    if not body:
-        return f"empty:{record.status}"
-    normalised = re.sub(r"\s+", " ", body).strip()
-    # Strip values that change per request but not per route.
-    normalised = re.sub(r'"(buildId|nonce|requestId)"\s*:\s*"[^"]*"', r'"\1":""', normalised)
-    digest = hashlib.sha256(normalised[:40_000].encode("utf-8", "replace")).hexdigest()
-    return f"{record.status}:{len(body)}:{digest[:16]}"
-
-
-@dataclass
-class Calibration:
-    """What the target returns for a path that certainly does not exist."""
-
-    signatures: set[str]
-    statuses: set[int]
-    catch_all: bool = False
-    note: str = ""
-
-    def is_missing(self, record: ResponseRecord) -> bool:
-        """True when a 2xx answers with the same document as a missing path."""
-        if record.status is None:
-            return True
-        if record.status in self.statuses:
-            return True
-        if self.catch_all and _body_signature(record) in self.signatures:
-            return True
-        return False
-
-
-def calibrate(client: HttpClient) -> Calibration:
-    """Probe two impossible paths and record how the target answers them."""
-    records = [client.get(path) for path in _CALIBRATION_PATHS]
-    usable = [item for item in records if item.status is not None]
-    if not usable:
-        return Calibration(signatures=set(), statuses=set(), note="calibration failed")
-    signatures = {_body_signature(item) for item in usable}
-    statuses = {item.status for item in usable if item.status is not None}
-    # A catch-all is present when the target answers a nonsense path with a
-    # successful status, or with a full HTML page on a 4xx.
-    catch_all = any(
-        (item.status is not None and item.status < 400)
-        or (item.status is not None and item.status >= 400 and len(item.text) > 2000)
-        for item in usable
-    )
-    note = (
-        f"missing paths answer with HTTP {sorted(statuses)}"
-        + (", catch-all page detected" if catch_all else "")
-    )
-    return Calibration(signatures=signatures, statuses=statuses, catch_all=catch_all, note=note)
 
 
 def classify(
@@ -324,13 +291,10 @@ class PathScanner:
             if spec.intrusive and self.client.policy and not self.client.policy.allow_intrusive:
                 continue
             record = self.client.request(spec.method, spec.path)
-            # An empty OPTIONS/HEAD answer with the same status the server gives
-            # an impossible path is generic behaviour, not an existing endpoint.
-            if spec.method in {"OPTIONS", "HEAD"} and not (record.text or "").strip():
-                if calibration.catch_all or record.status in calibration.statuses:
-                    continue
-                if record.status in {204, 200}:
-                    continue
+            if spec.method in {"OPTIONS", "HEAD"} and not _options_proves_a_route(
+                record, calibration
+            ):
+                continue
             finding = classify(record, spec, calibration)
             if finding:
                 findings.append(finding)

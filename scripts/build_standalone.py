@@ -35,6 +35,7 @@ MODULES = [
     "cve.py",
     "fingerprint.py",
     "progress.py",
+    "checks/calibration.py",
     "checks/paths.py",
     "checks/misconfig.py",
     "checks/ssrf.py",

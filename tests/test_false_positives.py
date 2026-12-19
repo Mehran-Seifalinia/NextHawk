@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from nexthawk.checks.paths import calibrate, classify, load_paths  # noqa: E402
+from nexthawk.checks.paths import classify, load_paths  # noqa: E402
 from nexthawk.http import HttpClient, ResponseRecord  # noqa: E402
 from nexthawk.policy import SafetyPolicy, Scope  # noqa: E402
 
@@ -43,21 +43,17 @@ def _client(dry_run: bool = True) -> HttpClient:
 
 def test_catch_all_page_is_not_a_finding() -> None:
     """A path answered with the application page is a catch-all, not exposure."""
-    calibration = calibrate(_client())
-    # The calibration probed nothing real, so build the calibration by hand the
-    # way a catch-all site would report it.
-    from nexthawk.checks.paths import Calibration, _body_signature
+    from nexthawk.checks.calibration import Calibration, signature
 
     record = _record("/.next/BUILD_ID", 200, _APP_HTML)
     catch_all = Calibration(
-        signatures={_body_signature(record)},
+        signatures={signature(record)},
         statuses={404},
         catch_all=True,
         note="catch-all",
     )
     spec = next(item for item in load_paths() if item.path == "/.next/BUILD_ID")
     assert classify(record, spec, catch_all) is None
-    assert calibration is not None
 
 
 def test_html_where_a_build_artifact_is_expected_is_rejected() -> None:
@@ -88,10 +84,12 @@ def test_real_package_json_is_still_reported() -> None:
 
 
 def test_catch_all_status_is_treated_as_missing() -> None:
-    from nexthawk.checks.paths import Calibration
+    from nexthawk.checks.calibration import Calibration, signature
 
-    calibration = Calibration(signatures=set(), statuses={404}, catch_all=False)
     record = _record("/robots.txt", 404, _APP_HTML)
+    calibration = Calibration(
+        signatures={signature(record)}, statuses={404}, catch_all=True
+    )
     spec = next(item for item in load_paths() if item.path == "/robots.txt")
     assert calibration.is_missing(record) is True
     assert classify(record, spec, calibration) is None

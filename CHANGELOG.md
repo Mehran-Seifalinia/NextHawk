@@ -6,6 +6,45 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
+### Fixed
+
+- A catch-all deployment no longer produces findings. When a site answers every unknown path
+  with the application shell, the scanner now recognises that answer and treats the path as
+  missing. This removed seven false findings on a real target, including
+  "Next.js development server exposed" and a `/api/graphql` route that only returned an nginx
+  `405`.
+- An `OPTIONS` or `HEAD` reply from a reverse proxy is no longer treated as an existing
+  endpoint. An `nginx` error page, an empty `204` and a `405` are rejected.
+- Cookies are reported only when Next.js or its auth libraries set them. A WAF cookie such as
+  `cookiesession1` is no longer flagged.
+- `Referrer-Policy`, `Permissions-Policy`, `X-Frame-Options`, HSTS and the standalone
+  `nosniff` and CSP rules were removed: they describe the reverse proxy, not Next.js. The
+  scanner reports only the CSP that Next.js documents in `headers()`.
+- An undisclosed Next.js version is a note, not a finding.
+- The CVE verdict shows the affected range that actually matched the detected version instead
+  of the first range in the advisory. `CVE-2025-29927` on `15.1.0` used to quote the
+  `13.0.0 - 13.5.8` window.
+
+### Added
+
+- `nexthawk/checks/calibration.py`, shared by every path check: two impossible paths are
+  probed once per scan and the answer is reused.
+- `--verbose-report` prints every finding in the terminal.
+
+### Changed
+
+- Generic web-server hardening is no longer reported. `Referrer-Policy`,
+  `Permissions-Policy` and a bare `X-Frame-Options` say nothing about Next.js: they are set
+  at the proxy or CDN and the Next.js documentation does not recommend them. The same applies
+  to the standalone HSTS, `nosniff` and CSP best-practice rules, which duplicated what the
+  misconfiguration check already covered. The misconfiguration check now reports only the CSP
+  that Next.js documents in `headers()`, plus the framework-specific issues: `x-powered-by`,
+  verbose stack traces, an exposed `next dev` server and public source maps.
+- An undisclosed Next.js version is no longer a finding. Hiding the version is a hardening
+  choice, so it became a note on the report rather than a row in the findings table.
+
 ## [0.1.1] - 2026-12-19
 
 ### Fixed
@@ -92,6 +131,7 @@ All notable changes to this project are documented here. The format follows
   an App Router deployment served by Turbopack is best effort.
 - Credentials are never written to a report; only header names and cookie counts are recorded.
 
-[Unreleased]: https://github.com/Mehran-Seifalinia/NextHawk/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/Mehran-Seifalinia/NextHawk/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.2.0
 [0.1.1]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.1.0

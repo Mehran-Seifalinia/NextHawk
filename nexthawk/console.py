@@ -131,7 +131,7 @@ def _print_table(report: Report, color: bool, limit: int) -> None:
     print(line)
     if len(findings) > limit:
         print(f"{len(findings) - limit} more finding(s) in the report")
-        print("run with --verbose-report to list every finding here")
+        print("pass --verbose-report to list them all here")
 
 
 def _describe(finding) -> str:
@@ -195,27 +195,34 @@ def render_console(report: Report, *, plain: bool = False, limit: int = 25) -> N
 def _cve_verdict(report: Report, color: bool) -> list[str]:
     """Explain the CVE result instead of only saying vulnerable or clean."""
     cve_findings = [item for item in report.findings if item.category.value == "cve"]
-    vulnerable = [item for item in cve_findings if item.verdict is not None and item.verdict.value == "vulnerable"]
-    undetermined = [
-        item for item in cve_findings if item.id == "cve:version-undetermined"
+    vulnerable = [
+        item
+        for item in cve_findings
+        if item.verdict is not None and item.verdict.value == "vulnerable"
     ]
     lines: list[str] = []
     if vulnerable:
         lines.append(_paint(f"CVE         : {len(vulnerable)} confirmed", "\033[1;31m", color))
         for item in vulnerable[:5]:
-            reason = (item.false_positive_notes or item.description or "").split(".")[0][:96]
-            lines.append(f"              {item.cve_id or item.id}: {reason}")
+            detected = item.detected_version or "unknown"
+            reason = (item.false_positive_notes or "").strip().rstrip(".")
+            if not reason:
+                reason = "version falls inside the affected range"
+            lines.append(f"              {item.cve_id or item.id} on {detected}")
+            lines.append(f"                why: {reason[:100]}")
+        if len(vulnerable) > 5:
+            lines.append(f"              and {len(vulnerable) - 5} more in the report")
         return lines
-    if undetermined:
+    notes = [item for item in report.notes if "version was not disclosed" in item]
+    if notes:
         lines.append(
             _paint("CVE         : not evaluated, the Next.js version is unknown", "\033[33m", color)
         )
         lines.append(
-            "              why: no version string in the markup, no known chunk hash,"
+            "              why: no version string in the markup, no known chunk hash and no"
         )
-        lines.append(
-            "              and no x-powered-by version. Re-run with --version-override."
-        )
+        lines.append("              x-powered-by version. That is normal, not a weakness.")
+        lines.append("              use --version-override VERSION for a real CVE verdict.")
         return lines
     lines.append(_paint("CVE         : none of the bundled advisories matched", "\033[32m", color))
     return lines

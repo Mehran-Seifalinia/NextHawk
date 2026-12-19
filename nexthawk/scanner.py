@@ -19,7 +19,7 @@ from nexthawk.checks.paths import discover_routes
 from nexthawk.cve import AdvisoryDatabase
 from nexthawk.fingerprint import Fingerprinter
 from nexthawk.http import HttpClient
-from nexthawk.models import Category, Confidence, Evidence, Finding, Fingerprint, Severity, Verdict
+from nexthawk.models import Category, Confidence, Evidence, Finding, Fingerprint, Verdict
 from nexthawk.policy import SafetyPolicy, Scope
 from nexthawk.report import Report
 from nexthawk.version import parse_version
@@ -68,41 +68,16 @@ def _poc_for(finding: Finding, base_url: str) -> list[str]:
     return [f"curl -i {base_url}{finding.id.replace('path:', '')}" if finding.id.startswith("path:") else ""]
 
 
-def _undetermined_version_finding(database: AdvisoryDatabase) -> Finding:
-    """Explain that the CVE engine was skipped because the version is unknown."""
-    lines = [f"{advisory.id}" for advisory in database.advisories[:12]]
-    return Finding(
-        id="cve:version-undetermined",
-        title="Next.js version could not be determined, CVE evaluation skipped",
-        category=Category.CVE,
-        severity=Severity.INFO,
-        confidence=Confidence.CONFIRMED,
-        description=(
-            "Next.js was detected, but no reliable version signal was found, so none of the "
-            f"{len(database)} bundled advisories could be attributed to this deployment. "
-            "Reporting every advisory as potentially applicable would be noise, not a finding."
-        ),
-        impact=(
-            "Vulnerable deployments whose version is not exposed are not flagged automatically."
-        ),
-        remediation=(
-            "Re-run with --version-override after reading next/package.json or the lockfile, "
-            "or obtain the version from the build pipeline."
-        ),
-        evidence=[
-            Evidence(
-                note=(
-                    "No __NEXT_DATA__ build metadata, no version string in error pages and no "
-                    "known webpack chunk hash matched."
-                )
-            )
-        ],
-        tags=["cve", "fingerprint"],
-        false_positive_notes=(
-            "This is not a vulnerability. It states that the CVE check had no version input. "
-            f"Example advisory ids in the database: {', '.join(lines)}."
-        ),
-        poc=["nexthawk scan <target> --version-override 15.1.0 --checks cve"],
+def _undetermined_version_note(database: AdvisoryDatabase) -> str:
+    """Explain, without raising a finding, why the CVE engine produced nothing.
+
+    Hiding the framework version is a hardening choice, not a weakness, so this is
+    a note on the report rather than a row in the findings table.
+    """
+    return (
+        f"the Next.js version was not disclosed, so none of the {len(database)} bundled "
+        "advisories could be attributed. This is normal for a hardened deployment and is "
+        "not a weakness. Re-run with --version-override VERSION for a real CVE verdict."
     )
 
 
@@ -169,6 +144,7 @@ class Scanner:
         self.client = client
         started = datetime.now(UTC)
         findings: list[Finding] = []
+        notes: list[str] = []
 
         if progress is not None:
             progress.start(base)
@@ -224,7 +200,10 @@ class Scanner:
                 findings.append(_cve_to_finding(result, fingerprint))
             confirmed_negative = [r for r in results if r.verdict is Verdict.NOT_VULNERABLE]
             if fingerprint.version is None:
-                findings.append(_undetermined_version_finding(database))
+                # Not a finding: the target is not unsafe because it hides its
+                # version. It is recorded as a note so the report can explain why
+                # the CVE engine produced nothing.
+                notes.append(_undetermined_version_note(database))
             progress and progress.done("advisories", len(results))
             if options.logger:
                 options.logger.info(
@@ -246,6 +225,7 @@ class Scanner:
             started_at=started,
             finished_at=datetime.now(UTC),
             request_count=len(client.history),
+            notes=notes,
             options={
                 "checks": list(options.checks),
                 "intrusive": options.policy.allow_intrusive,

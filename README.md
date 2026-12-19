@@ -46,7 +46,7 @@ so it asks the questions that actually change a verdict:
 | **Fingerprinting** | `__NEXT_DATA__`, flight-payload `buildId`, `x-nextjs-cache`, `x-nextjs-prerender`, the `Vary` token set, `x-middleware-*`, RSC behaviour, App Router vs Pages Router, Turbopack detection, `polyfills-<hash>` version mapping |
 | **Sensitive paths** | 38 entries: `/_next/data/<buildId>`, `/_next/webpack-hmr`, `/_next/image`, `build-manifest.json`, `app-build-manifest.json`, `.next/server/*`, `next.config.*`, `.env*`, `package.json`, `package-lock.json`, NextAuth endpoints |
 | **CVEs** | 91 bundled advisories with semver ranges and 8 live, non-destructive probes; every verdict is `vulnerable`, `not_vulnerable` or `inconclusive` |
-| **Misconfigurations** | Security headers, cookie flags, CORS, verbose stack traces, exposed dev server, public source maps |
+| **Misconfigurations** | Only framework-specific issues: `x-powered-by` disclosure, verbose stack traces, an exposed `next dev` server, public source maps, the session cookies that Next.js and NextAuth set, CORS on a real API route, and the CSP that Next.js documents in `headers()`. Generic proxy hardening is deliberately not reported. |
 | **SSRF** | Image optimiser fetcher and reflected redirect parameters, reported in their own category instead of being mixed with CVEs |
 | **Best practices** | Next.js production guidance: `poweredByHeader`, `productionBrowserSourceMaps`, HSTS, `Cache-Control`, nonce-based CSP, route-level authorization |
 | **Reporting** | JSON, Markdown and SARIF with evidence, remediation, references and copy-paste POC commands — whether the target is vulnerable or not |
@@ -133,6 +133,24 @@ nexthawk scan https://example.com --dry-run
 
 ## What the output looks like
 
+### Noise control
+
+Many Next.js deployments answer every unknown path with the application shell and HTTP 200.
+Before testing a single path, NextHawk requests two paths that cannot exist and records the
+answer. Any path whose response matches is treated as missing, so a catch-all cannot fake an
+exposed `.next/BUILD_ID`, a development server or a GraphQL endpoint. The same rule rejects an
+`nginx` `405` and an empty `204` as proof that a route exists.
+
+### What is deliberately not reported
+
+- `Referrer-Policy`, `Permissions-Policy`, `X-Frame-Options`, `Expect-CT` and HSTS are set by
+  the reverse proxy or the CDN, not by Next.js, and the Next.js documentation does not
+  recommend them. Reporting them would describe the infrastructure rather than the framework.
+- A cookie that the WAF or the gateway set, such as `cookiesession1`, is not the
+  application's responsibility.
+- An undisclosed framework version is a note on the report, not a finding: hiding it is a
+  hardening choice.
+
 ```text
 [*] scanning https://example.com
 [#####################-] 6/6 evaluating advisories and CVE probes   54 req    21.6s
@@ -149,13 +167,13 @@ requests    : 54
 +----------+-----------+-----------------------------------------------------------------+------------+
 | severity | category  | what was found                                                  | confidence |
 +----------+-----------+-----------------------------------------------------------------+------------+
-| info     | cve       | Next.js version could not be determined, CVE evaluation skipped | confirmed  |
-| info     | misconfig | Missing Permissions-Policy                                      | confirmed  |
-+----------+-----------+-----------------------------------------------------------------+------------+
-summary     : info=2
+| low      | ssrf           | Image optimiser is reachable and fetches server-side | firm       |
++----------+----------------+------------------------------------------------------+------------+
+summary     : low=1
 CVE         : not evaluated, the Next.js version is unknown
-              why: no version string in the markup, no known chunk hash,
-              and no x-powered-by version. Re-run with --version-override.
+              why: no version string in the markup, no known chunk hash and no
+              x-powered-by version. That is normal, not a weakness.
+              use --version-override VERSION for a real CVE verdict.
 ```
 
 The progress line is rewritten in place on a terminal and printed once per phase when the
@@ -421,9 +439,8 @@ registered probe, and that every advisory carries a manual detection idea.
 
 ## Known limitations
 
-- An App Router deployment served by Turbopack does not expose its version. NextHawk reports
-  an explicit `cve:version-undetermined` finding; use `--version-override` for a real CVE
-  verdict.
+- An App Router deployment served by Turbopack does not expose its version. NextHawk records
+  a note instead of a finding; use `--version-override` for a real CVE verdict.
 - 83 of 91 advisories are version-only; their `detection_idea` is manual.
 - The `polyfills-<hash>` version table currently holds three entries.
 

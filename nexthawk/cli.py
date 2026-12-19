@@ -66,6 +66,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="suppress the live progress line and print only the result",
     )
+    scan.add_argument(
+        "--verbose-report",
+        action="store_true",
+        help="print every finding in the terminal, not only the first 25",
+    )
     scan.add_argument("--version-override", dest="version_override", default=None,
                       help="force the Next.js version when fingerprinting is ambiguous")
     scan.add_argument("--db", dest="db_path", default=None, help="path to an advisory database file")
@@ -183,7 +188,11 @@ def _cmd_scan(args: argparse.Namespace, logger: logging.Logger) -> int:
     outputs = render(report, Path(args.output), [fmt.strip() for fmt in args.formats.split(",")])
     from nexthawk.console import render_console
 
-    render_console(report, plain=args.no_color)
+    render_console(
+        report,
+        plain=args.no_color,
+        limit=10_000 if args.verbose_report else 25,
+    )
     for path in outputs:
         print(f"report      : {path}")
 

@@ -16,7 +16,7 @@ Generated from nexthawk/ by scripts/build_standalone.py. Do not edit by hand.
 
 from __future__ import annotations
 
-__version__ = '0.1.1'
+__version__ = '0.2.0'
 TOOL_NAME = "NextHawk"
 BANNER = f"{TOOL_NAME} v{__version__} - Next.js security scanner"
 
@@ -357,7 +357,7 @@ class SafetyPolicy:
     max_requests_per_second: float = 5.0
     timeout: float = 10.0
     follow_redirects: bool = False
-    user_agent: str = "NextHawk/0.1.1 (+https://github.com/Mehran-Seifalinia/NextHawk)"
+    user_agent: str = "NextHawk/0.2.0 (+https://github.com/Mehran-Seifalinia/NextHawk)"
     dry_run: bool = False
 
     def require_intrusive(self, probe_name: str) -> None:
@@ -1431,10 +1431,110 @@ class NullProgress(Progress):
 
 
 # --------------------------------------------------------------------------
-# nexthawk/checks/paths.py
+# nexthawk/checks/calibration.py
 # --------------------------------------------------------------------------
 
 import hashlib
+import re
+from dataclasses import dataclass, field
+
+
+# These two paths cannot exist on any real deployment, so whatever comes back is
+# the target's answer to a missing path.
+CALIBRATION_PATHS = (
+    "/nexthawk-calibration-7f3a1c9e",
+    "/nexthawk-calibration-2b8d4f11.html",
+)
+
+# Markers that identify a real Next.js artifact rather than an application page.
+_ARTIFACT_MARKERS = (
+    "self.__next_f",
+    "__NEXT_DATA__",
+    "webpackChunk",
+    "self.webpackChunk",
+    '"dependencies"',
+    '"mappings"',
+    "sourceMappingURL",
+)
+
+
+def signature(record: ResponseRecord) -> str:
+    """Fingerprint a response so a per-route nonce does not defeat the match."""
+    body = record.text or ""
+    if not body:
+        return f"empty:{record.status}"
+    normalised = re.sub(r"\s+", " ", body).strip()
+    normalised = re.sub(
+        r'"(buildId|nonce|requestId|traceId)"\s*:\s*"[^"]*"', r'"\1":""', normalised
+    )
+    digest = hashlib.sha256(normalised[:40_000].encode("utf-8", "replace")).hexdigest()
+    return f"{record.status}:{len(body)}:{digest[:16]}"
+
+
+@dataclass
+class Calibration:
+    """How the target answers a path that cannot exist."""
+
+    signatures: set[str] = field(default_factory=set)
+    statuses: set[int] = field(default_factory=set)
+    catch_all: bool = False
+    note: str = ""
+
+    def is_generic(self, record: ResponseRecord) -> bool:
+        """True when this response is the target's generic answer to any path."""
+        if record.status is None:
+            return True
+        if not self.catch_all:
+            return False
+        if record.status in self.statuses:
+            return True
+        return signature(record) in self.signatures
+
+    def is_missing(self, record: ResponseRecord) -> bool:
+        """Alias kept for readability at call sites."""
+        return self.is_generic(record)
+
+
+def looks_like_app_page(body: str) -> bool:
+    """True when a body is an HTML application page rather than an artifact."""
+    lowered = (body or "").lstrip().lower()
+    if not lowered.startswith(("<!doctype html", "<html")):
+        return False
+    return not any(marker.lower() in lowered for marker in _ARTIFACT_MARKERS)
+
+
+def first_line(body: str, limit: int = 90) -> str:
+    """The first meaningful line of a body, for compact evidence."""
+    for line in (body or "").splitlines():
+        stripped = line.strip()
+        if stripped:
+            return stripped[:limit]
+    return ""
+
+
+def calibrate(client: HttpClient) -> Calibration:
+    """Probe the impossible paths and describe the target's behaviour."""
+    records = [client.get(path) for path in CALIBRATION_PATHS]
+    usable = [item for item in records if item.status is not None]
+    if not usable:
+        return Calibration(note="calibration failed, every request errored")
+    signatures = {signature(item) for item in usable}
+    statuses = {item.status for item in usable if item.status is not None}
+    catch_all = any(
+        (item.status is not None and item.status < 400)
+        or (item.status is not None and item.status >= 400 and len(item.text) > 2000)
+        for item in usable
+    )
+    note = f"missing paths answer HTTP {sorted(statuses)}"
+    if catch_all:
+        note += ", catch-all page detected"
+    return Calibration(signatures=signatures, statuses=statuses, catch_all=catch_all, note=note)
+
+
+# --------------------------------------------------------------------------
+# nexthawk/checks/paths.py
+# --------------------------------------------------------------------------
+
 import json
 import re
 from dataclasses import dataclass
@@ -1458,10 +1558,6 @@ _SECRET_HINTS = re.compile(
 # a client-rendered 404 served with 200) would otherwise produce a finding for
 # every path in the list. Two impossible paths are probed first, and any path
 # whose response matches one of them is treated as non-existent.
-_CALIBRATION_PATHS = (
-    "/nexthawk-calibration-7f3a1c9e",
-    "/nexthawk-calibration-2b8d4f11.html",
-)
 
 
 @dataclass
@@ -1553,6 +1649,34 @@ def _path_of(url: str) -> str:
     return parsed.path or "/"
 
 
+def _options_proves_a_route(record: ResponseRecord, calibration) -> bool:
+    """Decide whether an OPTIONS or HEAD answer proves the route exists.
+
+    A reverse proxy commonly rejects the method itself: nginx answers ``405 Not
+    Allowed`` with its own error page for any path, and some servers answer an
+    empty ``204``. Neither says anything about the application route, so an
+    answer is only accepted when it carries route-specific content.
+    """
+    if record.status is None:
+        return False
+    body = (record.text or "").strip()
+    # A proxy error page is not the application speaking.
+    if "nginx" in body.lower() or "<title>405" in body.lower():
+        return False
+    if record.status in {405, 501}:
+        return False
+    # An empty 204 or 200 is the generic answer of many servers.
+    if not body:
+        return False
+    if calibration is not None and calibration.is_generic(record):
+        return False
+    # Route-specific evidence: an Allow header, or a JSON/HTML body the
+    # application produced rather than the generic shell.
+    if record.header("allow"):
+        return True
+    return not looks_like_app_page(body)
+
+
 def _looks_like_artifact(body: str, spec: PathSpec) -> bool:
     """True when a short body still looks like leaked file content."""
     if spec.path.endswith((".map", ".json")):
@@ -1564,63 +1688,6 @@ def _looks_like_artifact(body: str, spec: PathSpec) -> bool:
         return _ENV_RE.search(body) is not None
     return False
 
-
-def _body_signature(record: ResponseRecord) -> str:
-    """Fingerprint a response so a catch-all document can be recognised.
-
-    Length alone is fragile because a per-request nonce changes it, so the
-    digest covers the normalised text with a few volatile tokens removed.
-    """
-    body = record.text or ""
-    if not body:
-        return f"empty:{record.status}"
-    normalised = re.sub(r"\s+", " ", body).strip()
-    # Strip values that change per request but not per route.
-    normalised = re.sub(r'"(buildId|nonce|requestId)"\s*:\s*"[^"]*"', r'"\1":""', normalised)
-    digest = hashlib.sha256(normalised[:40_000].encode("utf-8", "replace")).hexdigest()
-    return f"{record.status}:{len(body)}:{digest[:16]}"
-
-
-@dataclass
-class Calibration:
-    """What the target returns for a path that certainly does not exist."""
-
-    signatures: set[str]
-    statuses: set[int]
-    catch_all: bool = False
-    note: str = ""
-
-    def is_missing(self, record: ResponseRecord) -> bool:
-        """True when a 2xx answers with the same document as a missing path."""
-        if record.status is None:
-            return True
-        if record.status in self.statuses:
-            return True
-        if self.catch_all and _body_signature(record) in self.signatures:
-            return True
-        return False
-
-
-def calibrate(client: HttpClient) -> Calibration:
-    """Probe two impossible paths and record how the target answers them."""
-    records = [client.get(path) for path in _CALIBRATION_PATHS]
-    usable = [item for item in records if item.status is not None]
-    if not usable:
-        return Calibration(signatures=set(), statuses=set(), note="calibration failed")
-    signatures = {_body_signature(item) for item in usable}
-    statuses = {item.status for item in usable if item.status is not None}
-    # A catch-all is present when the target answers a nonsense path with a
-    # successful status, or with a full HTML page on a 4xx.
-    catch_all = any(
-        (item.status is not None and item.status < 400)
-        or (item.status is not None and item.status >= 400 and len(item.text) > 2000)
-        for item in usable
-    )
-    note = (
-        f"missing paths answer with HTTP {sorted(statuses)}"
-        + (", catch-all page detected" if catch_all else "")
-    )
-    return Calibration(signatures=signatures, statuses=statuses, catch_all=catch_all, note=note)
 
 
 def classify(
@@ -1753,13 +1820,10 @@ class PathScanner:
             if spec.intrusive and self.client.policy and not self.client.policy.allow_intrusive:
                 continue
             record = self.client.request(spec.method, spec.path)
-            # An empty OPTIONS/HEAD answer with the same status the server gives
-            # an impossible path is generic behaviour, not an existing endpoint.
-            if spec.method in {"OPTIONS", "HEAD"} and not (record.text or "").strip():
-                if calibration.catch_all or record.status in calibration.statuses:
-                    continue
-                if record.status in {204, 200}:
-                    continue
+            if spec.method in {"OPTIONS", "HEAD"} and not _options_proves_a_route(
+                record, calibration
+            ):
+                continue
             finding = classify(record, spec, calibration)
             if finding:
                 findings.append(finding)
@@ -1781,47 +1845,18 @@ class PathScanner:
 # nexthawk/checks/misconfig.py
 # --------------------------------------------------------------------------
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
 
 
-_REQUIRED_HEADERS = [
-    (
-        "content-security-policy",
-        "Missing Content-Security-Policy",
-        Severity.MEDIUM,
-        "Without a CSP an injected script runs with full page privileges.",
-        "Define a Content-Security-Policy and ship it from next.config.js headers() or the proxy.",
-    ),
-    (
-        "x-frame-options",
-        "Missing X-Frame-Options / frame-ancestors",
-        Severity.LOW,
-        "The application can be framed, enabling clickjacking against authenticated users.",
-        "Send X-Frame-Options: DENY or set frame-ancestors in the Content-Security-Policy.",
-    ),
-    (
-        "x-content-type-options",
-        "Missing X-Content-Type-Options",
-        Severity.LOW,
-        "Browsers may MIME-sniff responses away from the declared type.",
-        "Send X-Content-Type-Options: nosniff.",
-    ),
-    (
-        "referrer-policy",
-        "Missing Referrer-Policy",
-        Severity.INFO,
-        "Sensitive URL fragments may leak through the Referer header to third parties.",
-        "Send Referrer-Policy: strict-origin-when-cross-origin or stricter.",
-    ),
-    (
-        "permissions-policy",
-        "Missing Permissions-Policy",
-        Severity.INFO,
-        "Powerful browser features stay enabled for embedded content.",
-        "Send Permissions-Policy to disable camera, microphone and geolocation by default.",
-    ),
-]
+# Only headers that Next.js itself manages, or that its own documentation tells
+# operators to set, belong here. Generic web-server hardening such as
+# Referrer-Policy, Permissions-Policy, Expect-CT or a bare X-Frame-Options is not
+# a Next.js concern and is deliberately left out: reporting it would say nothing
+# about the framework and would flag every site that does not set it.
+#
+# ``next.config.js`` exposes ``headers()`` in both the Pages and the App Router,
+# and the Content-Security-Policy entry is the one the Next.js docs demonstrate.
 
 _DEV_ERROR_MARKERS = (
     "next/dist/",
@@ -1831,19 +1866,43 @@ _DEV_ERROR_MARKERS = (
     "This page could not be found",
 )
 
+# Cookie names written by Next.js itself, by NextAuth/Auth.js, or by the
+# session helpers those libraries document. Anything else (a WAF cookie such as
+# ``cookiesession1``, a CDN cookie, a load-balancer cookie) is not the
+# application's responsibility and is left alone.
+_NEXTJS_COOKIE_PATTERNS = (
+    "__host-next-auth.",
+    "__secure-next-auth.",
+    "next-auth.",
+    "__host-authjs.",
+    "__secure-authjs.",
+    "authjs.",
+    "__next_hmr_refresh_hash__",
+    "__prerender_bypass",
+    "__next_preview_data",
+)
+
+
+def _is_nextjs_cookie(name: str) -> bool:
+    lowered = name.lower()
+    return any(lowered.startswith(prefix) for prefix in _NEXTJS_COOKIE_PATTERNS)
+
 
 @dataclass
 class MisconfigScanner:
     client: HttpClient
+    calibration: Calibration | None = field(default=None)
 
     def scan(self) -> list[Finding]:
         findings: list[Finding] = []
+        # One calibration for the whole run: two impossible paths, then every
+        # path check consults it so a catch-all cannot fake an exposure.
+        if self.calibration is None:
+            self.calibration = calibrate(self.client)
         root = self.client.get("/")
         if root.error:
             return findings
-        findings.extend(self._headers(root.url, root.headers))
         findings.extend(self._powered_by(root))
-        findings.extend(self._hsts(root))
         findings.extend(self._cookies(root))
         findings.extend(self._cors())
         findings.extend(self._error_verbosity())
@@ -1851,27 +1910,6 @@ class MisconfigScanner:
         findings.extend(self._source_maps())
         return findings
 
-    def _headers(self, url: str, headers: dict[str, str]) -> list[Finding]:
-        lowered = {key.lower(): value for key, value in headers.items()}
-        findings: list[Finding] = []
-        for name, title, severity, impact, remediation in _REQUIRED_HEADERS:
-            if name in lowered and lowered[name].strip():
-                continue
-            findings.append(
-                Finding(
-                    id=f"header:{name}",
-                    title=title,
-                    category=Category.MISCONFIG,
-                    severity=severity,
-                    confidence=Confidence.CONFIRMED,
-                    description=f"The response for {url} does not include the {name} header.",
-                    impact=impact,
-                    remediation=remediation,
-                    evidence=[Evidence(request=f"GET {url}", response=", ".join(sorted(lowered)))],
-                    tags=["headers"],
-                )
-            )
-        return findings
 
     def _powered_by(self, root) -> list[Finding]:
         value = root.header("x-powered-by")
@@ -1892,27 +1930,15 @@ class MisconfigScanner:
             )
         ]
 
-    def _hsts(self, root) -> list[Finding]:
-        if not root.url.startswith("https://"):
-            return []
-        if root.header("strict-transport-security"):
-            return []
-        return [
-            Finding(
-                id="header:strict-transport-security",
-                title="Missing Strict-Transport-Security",
-                category=Category.MISCONFIG,
-                severity=Severity.MEDIUM,
-                confidence=Confidence.CONFIRMED,
-                description="An HTTPS deployment does not pin the browser to HTTPS.",
-                impact="First-visit downgrade and cookie theft over plain HTTP remain possible.",
-                remediation="Send Strict-Transport-Security: max-age=63072000; includeSubDomains; preload.",
-                evidence=[Evidence(request=f"GET {root.url}", response=root.describe(160))],
-                tags=["headers", "tls"],
-            )
-        ]
 
     def _cookies(self, root) -> list[Finding]:
+        """Report only cookies that Next.js or its auth libraries set.
+
+        A cookie named ``cookiesession1`` belongs to the WAF or the gateway, not
+        to the application, so flagging it would describe the proxy. The names
+        below are the ones Next.js, NextAuth/Auth.js and its session helpers
+        actually write.
+        """
         raw = root.header("set-cookie")
         if not raw:
             return []
@@ -1924,6 +1950,8 @@ class MisconfigScanner:
             except Exception:  # noqa: BLE001 - malformed cookies are expected in the wild
                 continue
             for name, morsel in jar.items():
+                if not _is_nextjs_cookie(name):
+                    continue
                 flags = {
                     "HttpOnly": bool(morsel["httponly"]),
                     "Secure": bool(morsel["secure"]),
@@ -1932,18 +1960,27 @@ class MisconfigScanner:
                 missing = [flag for flag, present in flags.items() if not present]
                 if not missing:
                     continue
-                severity = Severity.MEDIUM if "session" in name.lower() else Severity.LOW
+                severity = Severity.MEDIUM
                 findings.append(
                     Finding(
                         id=f"cookie:{name}",
-                        title=f"Cookie {name} is missing {', '.join(missing)}",
+                        title=f"Next.js session cookie {name} lacks {', '.join(missing)}",
                         category=Category.MISCONFIG,
                         severity=severity,
                         confidence=Confidence.CONFIRMED,
-                        description=f"Cookie {name} was set without {', '.join(missing)}.",
+                        description=(
+                            f"The application set the cookie {name} without {', '.join(missing)}. "
+                            "This cookie belongs to the Next.js session layer."
+                        ),
                         impact="Session theft through script access, plain-HTTP transport or cross-site submissions.",
                         remediation="Set httpOnly, secure and sameSite when writing the cookie, and prefer the __Host- prefix.",
-                        evidence=[Evidence(request=f"GET {root.url}", response=chunk.strip()[:300])],
+                        evidence=[
+                            Evidence(
+                                request=f"GET {root.url}",
+                                response=chunk.strip()[:200],
+                                note="set-cookie header on the root response",
+                            )
+                        ],
                         tags=["cookies"],
                     )
                 )
@@ -1952,6 +1989,11 @@ class MisconfigScanner:
     def _cors(self) -> list[Finding]:
         probe = self.client.get("/api/auth/session")
         if probe.error or not probe.status or probe.status >= 500:
+            return []
+        # On a catch-all site this path returns the application page, so the
+        # header would describe the shell rather than an API response.
+        assert self.calibration is not None
+        if self.calibration.is_generic(probe) or looks_like_app_page(probe.text or ""):
             return []
         origin = probe.header("access-control-allow-origin")
         credentials = probe.header("access-control-allow-credentials").lower() == "true"
@@ -1975,6 +2017,9 @@ class MisconfigScanner:
     def _error_verbosity(self) -> list[Finding]:
         probe = self.client.get("/this-route-does-not-exist-nexthawk")
         body = probe.text or ""
+        assert self.calibration is not None
+        # The app page is the normal answer on a catch-all site; only a stack
+        # trace counts, and that is checked below on the module markers.
         hits = [marker for marker in _DEV_ERROR_MARKERS if marker in body]
         stack = "next/dist/" in body or "webpack-internal://" in body
         if not stack:
@@ -1998,17 +2043,42 @@ class MisconfigScanner:
         probe = self.client.get("/_next/webpack-hmr")
         if probe.status != 200:
             return []
+        # A catch-all site answers every unknown path with 200, so the status
+        # alone proves nothing. The body must look like the webpack runtime, not
+        # like the application page.
+        context = self.calibration or calibrate(self.client)
+        self.calibration = context
+        if context.is_generic(probe):
+            return []
+        if looks_like_app_page(probe.text or ""):
+            return []
+        body = probe.text or ""
+        # The HMR endpoint serves the webpack runtime, never a page.
+        if "webpack" not in body.lower() and "__next" not in body.lower():
+            return []
         return [
             Finding(
                 id="dev:hmr-exposed",
-                title="Next.js development server exposed",
+                title="Next.js development server is running",
                 category=Category.MISCONFIG,
                 severity=Severity.HIGH,
                 confidence=Confidence.CONFIRMED,
-                description="The webpack hot module reload endpoint answered with 200.",
+                description=(
+                    "GET /_next/webpack-hmr returned the webpack hot-module-replacement "
+                    "runtime instead of a production 404. Only `next dev` serves it."
+                ),
                 impact="Development builds expose source, disable optimisations and may allow remote module loading.",
                 remediation="Never deploy next dev to a public host; run next build and next start behind the proxy.",
-                evidence=[Evidence(request=f"GET {probe.url}", response=probe.describe(200))],
+                evidence=[
+                    Evidence(
+                        request=f"GET {probe.url}",
+                        response=f"HTTP {probe.status} | {first_line(probe.text)}",
+                        note=(
+                            "false if the site answers every unknown path with the same page; "
+                            "the scanner checks that separately"
+                        ),
+                    )
+                ],
                 tags=["dev", "exposure"],
             )
         ]
@@ -2203,61 +2273,6 @@ def _rule_source_maps(ctx: RuleContext) -> list[Finding]:
     ]
 
 
-def _rule_hsts(ctx: RuleContext) -> list[Finding]:
-    if not ctx.client.base_url.startswith("https://"):
-        return []
-    lowered = {key.lower(): value for key, value in ctx.root_headers.items()}
-    value = lowered.get("strict-transport-security", "")
-    if value:
-        return []
-    return [
-        _fail(
-            "bp:hsts",
-            "Serve HSTS on HTTPS deployments",
-            Severity.MEDIUM,
-            "Strict-Transport-Security is present with a long max-age.",
-            "The deployment answers over HTTPS without pinning browsers to it.",
-            "Add Strict-Transport-Security: max-age=63072000; includeSubDomains.",
-            Evidence(note="header absent"),
-        )
-    ]
-
-
-def _rule_dev_mode(ctx: RuleContext) -> list[Finding]:
-    probe = ctx.client.get("/_next/webpack-hmr")
-    if probe.status != 200:
-        return []
-    return [
-        _fail(
-            "bp:dev-mode",
-            "Run the production server",
-            Severity.HIGH,
-            "Production is started with next build and next start, never next dev.",
-            "The development server answers on the public host.",
-            "Deploy the output of next build and never expose next dev.",
-            Evidence(note=probe.describe(160)),
-        )
-    ]
-
-
-def _rule_cache_control(ctx: RuleContext) -> list[Finding]:
-    lowered = {key.lower(): value for key, value in ctx.root_headers.items()}
-    if lowered.get("cache-control"):
-        return []
-    if "no-store" in lowered.get("x-nextjs-cache", "").lower():
-        return []
-    return [
-        _fail(
-            "bp:cache-control",
-            "Set explicit Cache-Control on dynamic routes",
-            Severity.LOW,
-            "Dynamic or authenticated routes send an explicit Cache-Control policy.",
-            "The root response has no Cache-Control header, so intermediaries decide the policy.",
-            "Set Cache-Control: private, no-store on routes that depend on the session.",
-            Evidence(note="cache-control absent"),
-        )
-    ]
-
 
 def _rule_build_id(ctx: RuleContext) -> list[Finding]:
     if not ctx.fingerprint.build_id:
@@ -2281,74 +2296,89 @@ def _rule_build_id(ctx: RuleContext) -> list[Finding]:
     ]
 
 
-def _rule_csp(ctx: RuleContext) -> list[Finding]:
-    lowered = {key.lower(): value for key, value in ctx.root_headers.items()}
-    csp = lowered.get("content-security-policy", "")
-    if csp:
-        return []
-    return [
-        _fail(
-            "bp:csp",
-            "Ship a Content-Security-Policy",
-            Severity.MEDIUM,
-            "A CSP is configured, ideally with a nonce generated per request.",
-            "No Content-Security-Policy header was returned.",
-            "Define a nonce-based CSP in middleware or proxy and add it to next.config.js headers().",
-            Evidence(note="header absent"),
-        )
-    ]
-
-
 def _rule_middleware_auth(ctx: RuleContext) -> list[Finding]:
+    """Note when a NextAuth session endpoint is genuinely present.
+
+    A catch-all site answers this path with the application page, so the body
+    must actually be a JSON session object before anything is reported.
+    """
     probe = ctx.client.get("/api/auth/session")
     if probe.error or probe.status != 200:
+        return []
+    body = (probe.text or "").strip()
+    if not body.startswith(("{", "[")):
+        return []
+    try:
+        import json as _json
+
+        payload = _json.loads(body)
+    except ValueError:
+        return []
+    if not isinstance(payload, dict) or not ({"user", "expires"} & set(payload)):
         return []
     return [
         Finding(
             id="bp:middleware-auth",
-            title="Authorization appears to be enforced outside route handlers",
+            title="NextAuth session endpoint is present",
             category=Category.BEST_PRACTICE,
             severity=Severity.INFO,
             confidence=Confidence.TENTATIVE,
             description=(
-                "A NextAuth session endpoint was detected. If authorization is only enforced in "
-                "middleware, historical bypasses such as CVE-2025-29927 become critical."
+                "GET /api/auth/session returned a NextAuth session object. This is informational: "
+                "if authorization is enforced only in middleware, historical bypasses such as "
+                "CVE-2025-29927 apply. The scanner cannot see the handler code to confirm that."
             ),
             impact="Middleware-only authorization has been bypassed in the past.",
             remediation="Re-check the session inside each route handler or server action.",
-            evidence=[Evidence(note=probe.describe(160))],
+            evidence=[
+                Evidence(
+                    request=f"GET {probe.url}",
+                    response=f"HTTP {probe.status} | {probe.text.strip()[:120]}",
+                    note="NextAuth-shaped JSON, manual code review required to judge authorization",
+                )
+            ],
             tags=["auth"],
         )
     ]
 
 
-def _rule_xcto(ctx: RuleContext) -> list[Finding]:
-    lifted = {key.lower(): value for key, value in ctx.root_headers.items()}
-    if lifted.get("x-content-type-options", "").lower() == "nosniff":
-        return []
-    return [
-        _fail(
-            "bp:nosniff",
-            "Send X-Content-Type-Options: nosniff",
-            Severity.LOW,
-            "All responses carry X-Content-Type-Options: nosniff.",
-            "MIME sniffing is still allowed by the browser.",
-            "Add the header in next.config.js headers() or at the proxy.",
-            Evidence(note="header absent"),
-        )
-    ]
-
-
 RULES: list[Rule] = [
-    Rule("bp:powered-by", "Disable poweredByHeader", Severity.LOW, "poweredByHeader: false", "", _rule_powered_by),
-    Rule("bp:source-maps", "No public source maps", Severity.MEDIUM, "productionBrowserSourceMaps: false", "", _rule_source_maps),
-    Rule("bp:hsts", "HSTS enabled", Severity.MEDIUM, "Strict-Transport-Security", "", _rule_hsts),
-    Rule("bp:dev-mode", "Production server", Severity.HIGH, "next build && next start", "", _rule_dev_mode),
-    Rule("bp:cache-control", "Explicit cache policy", Severity.LOW, "Cache-Control", "", _rule_cache_control),
-    Rule("bp:csp", "Content-Security-Policy", Severity.MEDIUM, "nonce-based CSP", "", _rule_csp),
-    Rule("bp:nosniff", "nosniff enabled", Severity.LOW, "X-Content-Type-Options", "", _rule_xcto),
-    Rule("bp:build-id", "Build id disclosure", Severity.INFO, "route-level authorization", "", _rule_build_id),
-    Rule("bp:middleware-auth", "Route-level authorization", Severity.INFO, "authorize in handlers", "", _rule_middleware_auth),
+    # Every rule below maps to a documented Next.js setting or a framework
+    # behaviour. Generic web-server hardening (HSTS, nosniff, Referrer-Policy,
+    # Permissions-Policy) is intentionally absent: it is the operator's concern,
+    # not Next.js, and flagging it would describe the proxy rather than the app.
+    Rule(
+        "bp:powered-by",
+        "Disable poweredByHeader",
+        Severity.LOW,
+        "poweredByHeader: false in next.config.js",
+        "",
+        _rule_powered_by,
+    ),
+    Rule(
+        "bp:source-maps",
+        "No public source maps",
+        Severity.MEDIUM,
+        "productionBrowserSourceMaps: false",
+        "",
+        _rule_source_maps,
+    ),
+    Rule(
+        "bp:build-id",
+        "Authorize routes instead of relying on route secrecy",
+        Severity.INFO,
+        "check the session inside each route handler and server action",
+        "",
+        _rule_build_id,
+    ),
+    Rule(
+        "bp:middleware-auth",
+        "Do not rely on middleware alone for authorization",
+        Severity.INFO,
+        "re-check the session in the handler",
+        "",
+        _rule_middleware_auth,
+    ),
 ]
 
 
@@ -2684,14 +2714,17 @@ class CveScanner:
             probe_type = (advisory.detection or {}).get("type", "version_only")
             probe = PROBES.get(probe_type)
             if probe is None:
+                matched = [item.to_dict() for item in advisory.ranges if item.contains(version)]
+                window = matched[0] if matched else advisory.ranges[0].to_dict()
                 results.append(
                     CveResult(
                         advisory=advisory,
                         verdict=Verdict.VULNERABLE,
                         confidence=Confidence.FIRM,
                         reason=(
-                            f"Version {version} falls inside the affected range "
-                            f"{advisory.ranges[0].to_dict()}; no independent probe exists."
+                            f"Version {version} is at or after {window.get('introduced')} and "
+                            f"before {window.get('fixed') or 'an unpatched release'}, and the "
+                            "advisory has no safe automated probe."
                         ),
                     )
                 )
@@ -2783,6 +2816,7 @@ class Report:
     finished_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     request_count: int = 0
     options: dict[str, Any] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
 
     def counts(self) -> dict[str, int]:
         counts: dict[str, int] = {}
@@ -2825,6 +2859,7 @@ class Report:
                 },
                 "vulnerable_cves": len(self.vulnerable_cves()),
             },
+            "notes": self.notes,
             "findings": [item.to_dict() for item in sorted(self.findings, key=lambda f: f.sort_key())],
         }
 
@@ -3197,7 +3232,7 @@ def _print_table(report: Report, color: bool, limit: int) -> None:
     print(line)
     if len(findings) > limit:
         print(f"{len(findings) - limit} more finding(s) in the report")
-        print("run with --verbose-report to list every finding here")
+        print("pass --verbose-report to list them all here")
 
 
 def _describe(finding) -> str:
@@ -3261,27 +3296,34 @@ def render_console(report: Report, *, plain: bool = False, limit: int = 25) -> N
 def _cve_verdict(report: Report, color: bool) -> list[str]:
     """Explain the CVE result instead of only saying vulnerable or clean."""
     cve_findings = [item for item in report.findings if item.category.value == "cve"]
-    vulnerable = [item for item in cve_findings if item.verdict is not None and item.verdict.value == "vulnerable"]
-    undetermined = [
-        item for item in cve_findings if item.id == "cve:version-undetermined"
+    vulnerable = [
+        item
+        for item in cve_findings
+        if item.verdict is not None and item.verdict.value == "vulnerable"
     ]
     lines: list[str] = []
     if vulnerable:
         lines.append(_paint(f"CVE         : {len(vulnerable)} confirmed", "\033[1;31m", color))
         for item in vulnerable[:5]:
-            reason = (item.false_positive_notes or item.description or "").split(".")[0][:96]
-            lines.append(f"              {item.cve_id or item.id}: {reason}")
+            detected = item.detected_version or "unknown"
+            reason = (item.false_positive_notes or "").strip().rstrip(".")
+            if not reason:
+                reason = "version falls inside the affected range"
+            lines.append(f"              {item.cve_id or item.id} on {detected}")
+            lines.append(f"                why: {reason[:100]}")
+        if len(vulnerable) > 5:
+            lines.append(f"              and {len(vulnerable) - 5} more in the report")
         return lines
-    if undetermined:
+    notes = [item for item in report.notes if "version was not disclosed" in item]
+    if notes:
         lines.append(
             _paint("CVE         : not evaluated, the Next.js version is unknown", "\033[33m", color)
         )
         lines.append(
-            "              why: no version string in the markup, no known chunk hash,"
+            "              why: no version string in the markup, no known chunk hash and no"
         )
-        lines.append(
-            "              and no x-powered-by version. Re-run with --version-override."
-        )
+        lines.append("              x-powered-by version. That is normal, not a weakness.")
+        lines.append("              use --version-override VERSION for a real CVE verdict.")
         return lines
     lines.append(_paint("CVE         : none of the bundled advisories matched", "\033[32m", color))
     return lines
@@ -3371,7 +3413,7 @@ def fetch_recent(keyword: str = DEFAULT_KEYWORD, days: int = 120) -> list[dict[s
         "pubEndDate": end.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
         "resultsPerPage": "100",
     }
-    headers = {"User-Agent": "NextHawk/0.1.1"}
+    headers = {"User-Agent": "NextHawk/0.2.0"}
     api_key = os.environ.get("NVD_API_KEY")
     if api_key:
         headers["apiKey"] = api_key
@@ -3500,41 +3542,16 @@ def _poc_for(finding: Finding, base_url: str) -> list[str]:
     return [f"curl -i {base_url}{finding.id.replace('path:', '')}" if finding.id.startswith("path:") else ""]
 
 
-def _undetermined_version_finding(database: AdvisoryDatabase) -> Finding:
-    """Explain that the CVE engine was skipped because the version is unknown."""
-    lines = [f"{advisory.id}" for advisory in database.advisories[:12]]
-    return Finding(
-        id="cve:version-undetermined",
-        title="Next.js version could not be determined, CVE evaluation skipped",
-        category=Category.CVE,
-        severity=Severity.INFO,
-        confidence=Confidence.CONFIRMED,
-        description=(
-            "Next.js was detected, but no reliable version signal was found, so none of the "
-            f"{len(database)} bundled advisories could be attributed to this deployment. "
-            "Reporting every advisory as potentially applicable would be noise, not a finding."
-        ),
-        impact=(
-            "Vulnerable deployments whose version is not exposed are not flagged automatically."
-        ),
-        remediation=(
-            "Re-run with --version-override after reading next/package.json or the lockfile, "
-            "or obtain the version from the build pipeline."
-        ),
-        evidence=[
-            Evidence(
-                note=(
-                    "No __NEXT_DATA__ build metadata, no version string in error pages and no "
-                    "known webpack chunk hash matched."
-                )
-            )
-        ],
-        tags=["cve", "fingerprint"],
-        false_positive_notes=(
-            "This is not a vulnerability. It states that the CVE check had no version input. "
-            f"Example advisory ids in the database: {', '.join(lines)}."
-        ),
-        poc=["nexthawk scan <target> --version-override 15.1.0 --checks cve"],
+def _undetermined_version_note(database: AdvisoryDatabase) -> str:
+    """Explain, without raising a finding, why the CVE engine produced nothing.
+
+    Hiding the framework version is a hardening choice, not a weakness, so this is
+    a note on the report rather than a row in the findings table.
+    """
+    return (
+        f"the Next.js version was not disclosed, so none of the {len(database)} bundled "
+        "advisories could be attributed. This is normal for a hardened deployment and is "
+        "not a weakness. Re-run with --version-override VERSION for a real CVE verdict."
     )
 
 
@@ -3601,6 +3618,7 @@ class Scanner:
         self.client = client
         started = datetime.now(UTC)
         findings: list[Finding] = []
+        notes: list[str] = []
 
         if progress is not None:
             progress.start(base)
@@ -3656,7 +3674,10 @@ class Scanner:
                 findings.append(_cve_to_finding(result, fingerprint))
             confirmed_negative = [r for r in results if r.verdict is Verdict.NOT_VULNERABLE]
             if fingerprint.version is None:
-                findings.append(_undetermined_version_finding(database))
+                # Not a finding: the target is not unsafe because it hides its
+                # version. It is recorded as a note so the report can explain why
+                # the CVE engine produced nothing.
+                notes.append(_undetermined_version_note(database))
             progress and progress.done("advisories", len(results))
             if options.logger:
                 options.logger.info(
@@ -3678,6 +3699,7 @@ class Scanner:
             started_at=started,
             finished_at=datetime.now(UTC),
             request_count=len(client.history),
+            notes=notes,
             options={
                 "checks": list(options.checks),
                 "intrusive": options.policy.allow_intrusive,
@@ -3769,6 +3791,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--quiet",
         action="store_true",
         help="suppress the live progress line and print only the result",
+    )
+    scan.add_argument(
+        "--verbose-report",
+        action="store_true",
+        help="print every finding in the terminal, not only the first 25",
     )
     scan.add_argument("--version-override", dest="version_override", default=None,
                       help="force the Next.js version when fingerprinting is ambiguous")
@@ -3885,7 +3912,11 @@ def _cmd_scan(args: argparse.Namespace, logger: logging.Logger) -> int:
 
     outputs = render(report, Path(args.output), [fmt.strip() for fmt in args.formats.split(",")])
 
-    render_console(report, plain=args.no_color)
+    render_console(
+        report,
+        plain=args.no_color,
+        limit=10_000 if args.verbose_report else 25,
+    )
     for path in outputs:
         print(f"report      : {path}")
 

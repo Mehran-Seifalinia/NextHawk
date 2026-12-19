@@ -69,61 +69,6 @@ def _rule_source_maps(ctx: RuleContext) -> list[Finding]:
     ]
 
 
-def _rule_hsts(ctx: RuleContext) -> list[Finding]:
-    if not ctx.client.base_url.startswith("https://"):
-        return []
-    lowered = {key.lower(): value for key, value in ctx.root_headers.items()}
-    value = lowered.get("strict-transport-security", "")
-    if value:
-        return []
-    return [
-        _fail(
-            "bp:hsts",
-            "Serve HSTS on HTTPS deployments",
-            Severity.MEDIUM,
-            "Strict-Transport-Security is present with a long max-age.",
-            "The deployment answers over HTTPS without pinning browsers to it.",
-            "Add Strict-Transport-Security: max-age=63072000; includeSubDomains.",
-            Evidence(note="header absent"),
-        )
-    ]
-
-
-def _rule_dev_mode(ctx: RuleContext) -> list[Finding]:
-    probe = ctx.client.get("/_next/webpack-hmr")
-    if probe.status != 200:
-        return []
-    return [
-        _fail(
-            "bp:dev-mode",
-            "Run the production server",
-            Severity.HIGH,
-            "Production is started with next build and next start, never next dev.",
-            "The development server answers on the public host.",
-            "Deploy the output of next build and never expose next dev.",
-            Evidence(note=probe.describe(160)),
-        )
-    ]
-
-
-def _rule_cache_control(ctx: RuleContext) -> list[Finding]:
-    lowered = {key.lower(): value for key, value in ctx.root_headers.items()}
-    if lowered.get("cache-control"):
-        return []
-    if "no-store" in lowered.get("x-nextjs-cache", "").lower():
-        return []
-    return [
-        _fail(
-            "bp:cache-control",
-            "Set explicit Cache-Control on dynamic routes",
-            Severity.LOW,
-            "Dynamic or authenticated routes send an explicit Cache-Control policy.",
-            "The root response has no Cache-Control header, so intermediaries decide the policy.",
-            "Set Cache-Control: private, no-store on routes that depend on the session.",
-            Evidence(note="cache-control absent"),
-        )
-    ]
-
 
 def _rule_build_id(ctx: RuleContext) -> list[Finding]:
     if not ctx.fingerprint.build_id:
@@ -147,74 +92,89 @@ def _rule_build_id(ctx: RuleContext) -> list[Finding]:
     ]
 
 
-def _rule_csp(ctx: RuleContext) -> list[Finding]:
-    lowered = {key.lower(): value for key, value in ctx.root_headers.items()}
-    csp = lowered.get("content-security-policy", "")
-    if csp:
-        return []
-    return [
-        _fail(
-            "bp:csp",
-            "Ship a Content-Security-Policy",
-            Severity.MEDIUM,
-            "A CSP is configured, ideally with a nonce generated per request.",
-            "No Content-Security-Policy header was returned.",
-            "Define a nonce-based CSP in middleware or proxy and add it to next.config.js headers().",
-            Evidence(note="header absent"),
-        )
-    ]
-
-
 def _rule_middleware_auth(ctx: RuleContext) -> list[Finding]:
+    """Note when a NextAuth session endpoint is genuinely present.
+
+    A catch-all site answers this path with the application page, so the body
+    must actually be a JSON session object before anything is reported.
+    """
     probe = ctx.client.get("/api/auth/session")
     if probe.error or probe.status != 200:
+        return []
+    body = (probe.text or "").strip()
+    if not body.startswith(("{", "[")):
+        return []
+    try:
+        import json as _json
+
+        payload = _json.loads(body)
+    except ValueError:
+        return []
+    if not isinstance(payload, dict) or not ({"user", "expires"} & set(payload)):
         return []
     return [
         Finding(
             id="bp:middleware-auth",
-            title="Authorization appears to be enforced outside route handlers",
+            title="NextAuth session endpoint is present",
             category=Category.BEST_PRACTICE,
             severity=Severity.INFO,
             confidence=Confidence.TENTATIVE,
             description=(
-                "A NextAuth session endpoint was detected. If authorization is only enforced in "
-                "middleware, historical bypasses such as CVE-2025-29927 become critical."
+                "GET /api/auth/session returned a NextAuth session object. This is informational: "
+                "if authorization is enforced only in middleware, historical bypasses such as "
+                "CVE-2025-29927 apply. The scanner cannot see the handler code to confirm that."
             ),
             impact="Middleware-only authorization has been bypassed in the past.",
             remediation="Re-check the session inside each route handler or server action.",
-            evidence=[Evidence(note=probe.describe(160))],
+            evidence=[
+                Evidence(
+                    request=f"GET {probe.url}",
+                    response=f"HTTP {probe.status} | {probe.text.strip()[:120]}",
+                    note="NextAuth-shaped JSON, manual code review required to judge authorization",
+                )
+            ],
             tags=["auth"],
         )
     ]
 
 
-def _rule_xcto(ctx: RuleContext) -> list[Finding]:
-    lifted = {key.lower(): value for key, value in ctx.root_headers.items()}
-    if lifted.get("x-content-type-options", "").lower() == "nosniff":
-        return []
-    return [
-        _fail(
-            "bp:nosniff",
-            "Send X-Content-Type-Options: nosniff",
-            Severity.LOW,
-            "All responses carry X-Content-Type-Options: nosniff.",
-            "MIME sniffing is still allowed by the browser.",
-            "Add the header in next.config.js headers() or at the proxy.",
-            Evidence(note="header absent"),
-        )
-    ]
-
-
 RULES: list[Rule] = [
-    Rule("bp:powered-by", "Disable poweredByHeader", Severity.LOW, "poweredByHeader: false", "", _rule_powered_by),
-    Rule("bp:source-maps", "No public source maps", Severity.MEDIUM, "productionBrowserSourceMaps: false", "", _rule_source_maps),
-    Rule("bp:hsts", "HSTS enabled", Severity.MEDIUM, "Strict-Transport-Security", "", _rule_hsts),
-    Rule("bp:dev-mode", "Production server", Severity.HIGH, "next build && next start", "", _rule_dev_mode),
-    Rule("bp:cache-control", "Explicit cache policy", Severity.LOW, "Cache-Control", "", _rule_cache_control),
-    Rule("bp:csp", "Content-Security-Policy", Severity.MEDIUM, "nonce-based CSP", "", _rule_csp),
-    Rule("bp:nosniff", "nosniff enabled", Severity.LOW, "X-Content-Type-Options", "", _rule_xcto),
-    Rule("bp:build-id", "Build id disclosure", Severity.INFO, "route-level authorization", "", _rule_build_id),
-    Rule("bp:middleware-auth", "Route-level authorization", Severity.INFO, "authorize in handlers", "", _rule_middleware_auth),
+    # Every rule below maps to a documented Next.js setting or a framework
+    # behaviour. Generic web-server hardening (HSTS, nosniff, Referrer-Policy,
+    # Permissions-Policy) is intentionally absent: it is the operator's concern,
+    # not Next.js, and flagging it would describe the proxy rather than the app.
+    Rule(
+        "bp:powered-by",
+        "Disable poweredByHeader",
+        Severity.LOW,
+        "poweredByHeader: false in next.config.js",
+        "",
+        _rule_powered_by,
+    ),
+    Rule(
+        "bp:source-maps",
+        "No public source maps",
+        Severity.MEDIUM,
+        "productionBrowserSourceMaps: false",
+        "",
+        _rule_source_maps,
+    ),
+    Rule(
+        "bp:build-id",
+        "Authorize routes instead of relying on route secrecy",
+        Severity.INFO,
+        "check the session inside each route handler and server action",
+        "",
+        _rule_build_id,
+    ),
+    Rule(
+        "bp:middleware-auth",
+        "Do not rely on middleware alone for authorization",
+        Severity.INFO,
+        "re-check the session in the handler",
+        "",
+        _rule_middleware_auth,
+    ),
 ]
 
 
