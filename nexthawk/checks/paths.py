@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from nexthawk.http import HttpClient, ResponseRecord
 from nexthawk.models import Category, Confidence, Evidence, Finding, Severity
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
-PATHS_PATH = DATA_DIR / "paths.yaml"
+PATHS_PATH = DATA_DIR / "paths.json"
+
+# The single-file build assigns a mapping here; see nexthawk/cve.py.
+_EMBEDDED_DATA: dict[str, Any] | None = None
 
 _JSON_MARKERS = ("application/json",)
 _ENV_RE = re.compile(r"^[A-Z0-9_]{3,}=(.+)$", re.MULTILINE)
@@ -47,7 +49,13 @@ class PathSpec:
 
 
 def load_paths(path: Path | None = None) -> list[PathSpec]:
-    payload = yaml.safe_load((path or PATHS_PATH).read_text(encoding="utf-8"))
+    if path is None and _EMBEDDED_DATA is not None:
+        payload = _EMBEDDED_DATA.get("paths") or {}
+        return [PathSpec.from_dict(item) for item in payload.get("paths", [])]
+    resolved = path or PATHS_PATH
+    if resolved.suffix != ".json":
+        resolved = resolved.with_suffix(".json")
+    payload = json.loads(resolved.read_text(encoding="utf-8"))
     return [PathSpec.from_dict(item) for item in payload.get("paths", [])]
 
 

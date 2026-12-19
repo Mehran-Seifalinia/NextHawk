@@ -2,3 +2,7 @@
 *.png binary
 *.jpg binary
 *.gif binary
+
+# Shell entry points must keep LF so the shebang works on Linux and macOS.
+nexthawk.py text eol=lf
+*.sh text eol=lf

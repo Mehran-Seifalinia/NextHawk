@@ -9,10 +9,9 @@ import json
 from pathlib import Path
 
 import httpx
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-DB = ROOT / "nexthawk" / "data" / "cves.yaml"
+DB = ROOT / "nexthawk" / "data" / "cves.json"
 API = "https://api.github.com/advisories"
 
 
@@ -52,7 +51,7 @@ def main() -> int:
     if not DB.exists():
         raise SystemExit(f"database not found: {DB}")
     scores = fetch_scores()
-    payload = yaml.safe_load(DB.read_text(encoding="utf-8"))
+    payload = json.loads(DB.read_text(encoding="utf-8"))
     enriched = 0
     for advisory in payload.get("advisories", []):
         keys = [advisory.get("ghsa_id"), advisory.get("cve_id"), advisory.get("id")]
@@ -64,10 +63,7 @@ def main() -> int:
                 enriched += 1
                 break
     payload.setdefault("meta", {})["cvss_enriched"] = enriched
-    DB.write_text(
-        yaml.safe_dump(payload, sort_keys=False, allow_unicode=True, width=110),
-        encoding="utf-8",
-    )
+    DB.write_text(json.dumps(payload, indent=1, ensure_ascii=False), encoding="utf-8")
     print(json.dumps({"scores_available": len(scores), "advisories_enriched": enriched}, indent=2))
     return 0
 

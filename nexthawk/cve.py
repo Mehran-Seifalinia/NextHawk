@@ -12,7 +12,11 @@ from nexthawk.models import Confidence, Severity, Verdict
 from nexthawk.version import Version, parse_version
 
 DATA_DIR = Path(__file__).parent / "data"
-DB_PATH = DATA_DIR / "cves.yaml"
+DB_PATH = DATA_DIR / "cves.json"
+
+# The single-file build assigns a mapping here so that the loaders read the
+# embedded documents instead of a data directory that does not exist.
+_EMBEDDED_DATA: dict[str, Any] | None = None
 
 
 class AdvisoryError(ValueError):
@@ -234,15 +238,19 @@ class AdvisoryDatabase:
 
     @classmethod
     def load(cls, path: Path | None = None) -> AdvisoryDatabase:
+        if path is None and _EMBEDDED_DATA is not None:
+            return cls.from_payload(_EMBEDDED_DATA.get("cves") or {})
         resolved = path or DB_PATH
-        if resolved.suffix in {".json"}:
-            payload = json.loads(resolved.read_text(encoding="utf-8"))
-        else:
-            import yaml
+        if resolved.suffix != ".json":
+            resolved = resolved.with_suffix(".json")
+        payload = json.loads(resolved.read_text(encoding="utf-8"))
+        return cls.from_payload(payload)
 
-            payload = yaml.safe_load(resolved.read_text(encoding="utf-8"))
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> AdvisoryDatabase:
+        """Build a database from an already parsed document."""
         if not isinstance(payload, dict):
-            raise AdvisoryError(f"database {resolved} must contain a mapping")
+            raise AdvisoryError("advisory database must contain a mapping")
         entries = payload.get("advisories") or []
         advisories = [Advisory.from_dict(item) for item in entries]
         return cls(advisories, payload.get("meta") or {})
@@ -250,7 +258,7 @@ class AdvisoryDatabase:
 
 def webpack_hash_index() -> dict[str, str]:
     """Load the webpack-chunk-hash to Next.js-version index."""
-    index_path = DATA_DIR / "webpack_hashes.json"
+    index_path = DB_PATH.parent / "webpack_hashes.json"
     if not index_path.exists():
         return {}
     try:

@@ -19,7 +19,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "nexthawk" / "data"
-OUTPUT = DATA / "cves.yaml"
+OUTPUT = DATA / "cves.json"
 CURATED = DATA / "curated.yaml"
 
 _RANGE_CLAUSE = re.compile(r"\s*(?P<op>>=|<=|>|<|=)\s*(?P<version>[0-9][0-9A-Za-z.\-]*)")
@@ -129,10 +129,7 @@ def main() -> int:
         },
         "advisories": sorted(entries.values(), key=lambda item: str(item["id"])),
     }
-    OUTPUT.write_text(
-        yaml.safe_dump(payload, sort_keys=False, allow_unicode=True, width=110),
-        encoding="utf-8",
-    )
+    OUTPUT.write_text(json.dumps(payload, indent=1, ensure_ascii=False), encoding="utf-8")
     print(json.dumps({"advisories": len(entries), "output": str(OUTPUT)}, indent=2))
     return 0
 

@@ -102,22 +102,6 @@ def _logger(verbose: int) -> logging.Logger:
     return logger
 
 
-def _print_summary(report, logger: logging.Logger) -> None:
-    fingerprint = report.fingerprint
-    print(f"target      : {report.target}")
-    print(f"next.js     : {'yes' if fingerprint.is_nextjs else 'no'}")
-    print(f"version     : {fingerprint.version or 'unknown'}"
-          f" ({fingerprint.version_confidence.value})")
-    print(f"router      : {fingerprint.router or 'unknown'}")
-    print(f"build id    : {fingerprint.build_id or 'n/a'}")
-    print(f"requests    : {report.request_count}")
-    counts = report.counts()
-    print("findings    : " + ", ".join(f"{key}={value}" for key, value in sorted(counts.items())))
-    confirmed = report.vulnerable_cves()
-    print(f"cve verdict : {len(confirmed)} vulnerable, "
-          f"{sum(1 for f in report.findings if f.category.value == 'cve')} reported")
-
-
 def _cmd_scan(args: argparse.Namespace, logger: logging.Logger) -> int:
     checks = tuple(part.strip() for part in args.checks.split(",") if part.strip())
     unknown = [item for item in checks if item not in DEFAULT_CHECKS]

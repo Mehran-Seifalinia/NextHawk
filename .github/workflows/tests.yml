@@ -39,6 +39,12 @@ jobs:
         run: python -m nexthawk.cli cves --version 15.1.0
       - name: Tests
         run: python -m pytest tests -q
+      - name: The single-file build runs without site packages
+        run: |
+          python scripts/build_standalone.py
+          python -S nexthawk.py --version
+          python -S nexthawk.py cves --version 15.1.0
+          python -S nexthawk.py scan https://example.com --dry-run
 
   package:
     name: build the package

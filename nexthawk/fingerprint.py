@@ -267,6 +267,9 @@ def version_from_polyfills_hash(polyfills_hash: str) -> str | None:
     Unlike the per-build chunk hashes, the polyfills hash is stable across builds
     of the same release line, so it is a usable version key.
     """
+    if _POLYFILL_VERSIONS is not None:
+        version = _POLYFILL_VERSIONS.get(polyfills_hash)
+        return str(version) if version else None
     path = Path(__file__).resolve().parent / "data" / "polyfills_hashes.json"
     if not path.exists():
         return None
@@ -276,6 +279,10 @@ def version_from_polyfills_hash(polyfills_hash: str) -> str | None:
         return None
     version = payload.get(polyfills_hash)
     return str(version) if version else None
+
+
+# The single-file build assigns the decoded mapping here.
+_POLYFILL_VERSIONS: dict[str, str] | None = None
 
 
 def annotate_version_confidence(fingerprint: Fingerprint, version: str | None) -> Version | None:

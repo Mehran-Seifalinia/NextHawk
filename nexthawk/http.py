@@ -1,15 +1,25 @@
-"""HTTP transport with scope enforcement, rate limiting and dry-run support."""
+"""HTTP transport with scope enforcement, rate limiting and dry-run support.
+
+Only the Python standard library is used so that the single-file build runs
+without any installed package.
+"""
 
 from __future__ import annotations
 
+import gzip
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zlib
 from dataclasses import dataclass, field
 from typing import Any
-
-import httpx
+from urllib.parse import urlparse
 
 from nexthawk.auth import AuthConfig
 from nexthawk.policy import SafetyPolicy, Scope
+
+MAX_BODY = 200_000
 
 
 @dataclass
@@ -60,9 +70,35 @@ class RateLimiter:
         self._last = time.monotonic()
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Keep redirects visible so a check can inspect the Location header."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001, D102
+        return None
+
+
+def _decode_body(raw: bytes, encoding: str) -> str:
+    if not raw:
+        return ""
+    encoding = (encoding or "").lower()
+    try:
+        if encoding == "gzip":
+            raw = gzip.decompress(raw)
+        elif encoding == "deflate":
+            raw = zlib.decompress(raw, -zlib.MAX_WBITS)
+    except (OSError, zlib.error):
+        pass
+    for codec in ("utf-8", "latin-1"):
+        try:
+            return raw.decode(codec)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 @dataclass
 class HttpClient:
-    """Thin httpx wrapper that enforces scope and records traffic."""
+    """Thin urllib wrapper that enforces scope and records traffic."""
 
     base_url: str
     scope: Scope
@@ -74,24 +110,24 @@ class HttpClient:
 
     def __post_init__(self) -> None:
         self._limiter = RateLimiter(self.policy.max_requests_per_second)
-        self._client = httpx.Client(
-            timeout=self.policy.timeout,
-            follow_redirects=self.policy.follow_redirects,
-            verify=True,
-            headers=self._default_headers(),
-        )
+        handlers: list[Any] = []
+        if not self.policy.follow_redirects:
+            handlers.append(_NoRedirect())
+        self._opener = urllib.request.build_opener(*handlers)
 
     def _default_headers(self) -> dict[str, str]:
         headers = {
             "User-Agent": self.policy.user_agent,
             "Accept": "*/*",
+            "Accept-Encoding": "gzip, deflate",
+            "Connection": "close",
         }
         headers.update(self.auth.apply_headers())
         headers.update(self.extra_headers)
         return headers
 
     def close(self) -> None:
-        self._client.close()
+        return
 
     def __enter__(self) -> HttpClient:
         return self
@@ -110,6 +146,9 @@ class HttpClient:
         allow_redirects: bool | None = None,
     ) -> ResponseRecord:
         url = self.absolute(path_or_url)
+        if params:
+            separator = "&" if "?" in url else "?"
+            url = f"{url}{separator}{urllib.parse.urlencode(params)}"
         self.scope.check(url)
         if self.policy.dry_run:
             record = ResponseRecord(
@@ -125,34 +164,43 @@ class HttpClient:
             return record
 
         self._limiter.wait()
-        send_headers = dict(headers or {})
+        send_headers = self._default_headers()
+        send_headers.update(headers or {})
+        payload = content.encode("utf-8") if isinstance(content, str) else content
+        request = urllib.request.Request(
+            url, data=payload, headers=send_headers, method=method.upper()
+        )
         started = time.monotonic()
         try:
-            response = self._client.request(
-                method.upper(),
-                url,
-                params=params,
-                headers=send_headers,
-                content=content,
-                follow_redirects=allow_redirects,
-            )
-            elapsed = (time.monotonic() - started) * 1000
-            record = ResponseRecord(
-                url=str(response.url),
-                method=method.upper(),
-                status=response.status_code,
-                headers=dict(response.headers),
-                text=response.text[:200_000],
-                elapsed_ms=elapsed,
-                request_headers=send_headers,
-            )
-        except httpx.HTTPError as exc:
-            elapsed = (time.monotonic() - started) * 1000
+            with self._opener.open(request, timeout=self.policy.timeout) as response:
+                raw = response.read(MAX_BODY)
+                record = ResponseRecord(
+                    url=response.geturl(),
+                    method=method.upper(),
+                    status=response.status,
+                    headers={key: value for key, value in response.headers.items()},
+                    text=_decode_body(raw, response.headers.get("Content-Encoding", "")),
+                    elapsed_ms=(time.monotonic() - started) * 1000,
+                    request_headers=send_headers,
+                )
+        except urllib.error.HTTPError as exc:
+            raw = exc.read(MAX_BODY) if hasattr(exc, "read") else b""
             record = ResponseRecord(
                 url=url,
                 method=method.upper(),
-                error=f"{type(exc).__name__}: {exc}",
-                elapsed_ms=elapsed,
+                status=exc.code,
+                headers={key: value for key, value in (exc.headers or {}).items()},
+                text=_decode_body(raw, (exc.headers or {}).get("Content-Encoding", "")),
+                elapsed_ms=(time.monotonic() - started) * 1000,
+                request_headers=send_headers,
+            )
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            reason = getattr(exc, "reason", exc)
+            record = ResponseRecord(
+                url=url,
+                method=method.upper(),
+                error=f"{type(exc).__name__}: {reason}",
+                elapsed_ms=(time.monotonic() - started) * 1000,
                 request_headers=send_headers,
             )
         self.history.append(record)
@@ -181,3 +229,15 @@ class HttpClient:
         if not path_or_url.startswith("/"):
             path_or_url = "/" + path_or_url
         return self.base_url.rstrip("/") + path_or_url
+
+
+def resolve_target(target: str) -> str:
+    """Return a normalised base URL for a user supplied target."""
+    if "://" not in target:
+        target = f"https://{target}"
+    parsed = urlparse(target)
+    if not parsed.hostname:
+        raise ValueError(f"cannot determine host from target: {target!r}")
+    if not parsed.scheme:
+        raise ValueError(f"cannot determine scheme from target: {target!r}")
+    return target.rstrip("/")

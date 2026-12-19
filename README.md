@@ -50,10 +50,43 @@ so it asks the questions that actually change a verdict:
 | **SSRF** | Image optimiser fetcher and reflected redirect parameters, reported in their own category instead of being mixed with CVEs |
 | **Best practices** | Next.js production guidance: `poweredByHeader`, `productionBrowserSourceMaps`, HSTS, `Cache-Control`, nonce-based CSP, route-level authorization |
 | **Reporting** | JSON, Markdown and SARIF with evidence, remediation, references and copy-paste POC commands — whether the target is vulnerable or not |
+| **Distribution** | A single `nexthawk.py` with the database embedded, plus an optional installable package |
 
 ---
 
 ## Install
+
+### One file, nothing to install
+
+Download [`nexthawk.py`](https://raw.githubusercontent.com/Mehran-Seifalinia/NextHawk/main/nexthawk.py)
+and run it with any Python 3.11+ interpreter. There is no virtualenv, no `pip install`, and
+no data directory: the advisory database is embedded in the file.
+
+```bash
+nexthawk.py scan https://example.com
+```
+
+That is the whole quick start. On Windows `cmd`, and on Linux and macOS after
+`chmod +x nexthawk.py`, the file runs directly because the shebang picks the interpreter.
+On PowerShell, prefix the call with `.\` as PowerShell requires for any local script:
+
+```powershell
+.\nexthawk.py scan https://example.com
+```
+
+If the `.py` association is missing, call the interpreter instead. No installation is
+involved:
+
+```bash
+python3 nexthawk.py scan https://example.com
+```
+
+The file is about 170 KB and uses only the Python standard library (`urllib`, `json`,
+`zlib`). There is no virtualenv, no dependency to resolve, and no data directory to copy.
+
+### As a package
+
+Use this when you want the `nexthawk` command on `PATH`, or want to import the modules.
 
 ```bash
 git clone https://github.com/Mehran-Seifalinia/NextHawk.git
@@ -75,7 +108,7 @@ source .venv/bin/activate
 pip install -e .
 ```
 
-Requires **Python 3.11 or newer**. Dependencies: `httpx`, `pyyaml`, `rich`.
+Requires **Python 3.11 or newer** and no runtime dependency.
 
 ---
 
@@ -352,13 +385,20 @@ never touches the network. The demo scans it and writes `reports/demo.{json,md}`
 ```bash
 python scripts/build_cve_db.py --source path/to/verified-nextjs-advisories.yaml
 python scripts/enrich_cvss.py
+python scripts/build_standalone.py
 python -m pytest tests/test_advisories.py -q
 ```
 
-`build_cve_db.py` regenerates `cves.yaml` from the verified research file and merges
-`curated.yaml` on top. `enrich_cvss.py` fills in CVSS scores from the GitHub Advisory API.
-The advisory tests fail if a range is malformed, if a detection type has no registered
-probe, or if a patched release becomes flagged again.
+### Single-file build
+
+```bash
+python scripts/build_standalone.py
+```
+
+Writes `nexthawk.py` at the repository root: the package modules concatenated in dependency
+order, with `cves.json`, `paths.json` and `polyfills_hashes.json` embedded zlib-compressed.
+`tests/test_standalone.py` rebuilds the file and runs it with `python -S`, so a stray
+third-party import fails the build instead of the user's first run.
 
 ---
 

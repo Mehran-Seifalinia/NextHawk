@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The tool now has a single-file distribution, `nexthawk.py`, that runs with
+  `nexthawk.py scan URL` on a stock Python 3.11+ interpreter. The advisory database and the
+  path list are embedded zlib-compressed, so there is no virtualenv, no `pip install` and no
+  data directory.
+- `httpx`, `pyyaml` and `rich` were removed. HTTP goes through `urllib.request`, the data is
+  JSON read with `json`, and the terminal table uses plain ANSI escapes.
+- The data files moved from YAML to JSON so the standard library can read them.
+- `nexthawk.py` is tracked with the executable bit and a `LF` line ending so the shebang
+  works on Linux and macOS.
+
+### Added
+
+- `scripts/build_standalone.py` and `tests/test_standalone.py`, which rebuild the file and
+  run it with `python -S` so a stray third-party import fails the build.
 ## [0.1.0] - 2026-12-19
 
 ### Added

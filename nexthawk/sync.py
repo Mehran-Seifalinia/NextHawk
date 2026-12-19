@@ -1,7 +1,7 @@
 """Advisory database synchronisation from the NVD API.
 
 Network access is optional and always explicit: ``nexthawk update-db --from-nvd``.
-The function merges new CVE identifiers into the bundled YAML without touching
+The function merges new CVE identifiers into the bundled JSON without touching
 curated entries, so hand-written probes survive an update.
 """
 
@@ -10,12 +10,12 @@ from __future__ import annotations
 import json
 import os
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-
-import httpx
-import yaml
 
 from nexthawk.cve import DB_PATH
 
@@ -26,7 +26,7 @@ DEFAULT_KEYWORD = "next.js"
 def _load_existing(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {"meta": {"schema": 1}, "advisories": []}
-    payload = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    payload = json.loads(path.read_text(encoding="utf-8"))
     payload.setdefault("advisories", [])
     return payload
 
@@ -75,10 +75,11 @@ def fetch_recent(keyword: str = DEFAULT_KEYWORD, days: int = 120) -> list[dict[s
     if api_key:
         headers["apiKey"] = api_key
     try:
-        response = httpx.get(NVD_ENDPOINT, params=params, headers=headers, timeout=30.0)
-        response.raise_for_status()
-        payload = response.json()
-    except (httpx.HTTPError, json.JSONDecodeError) as exc:
+        query = urllib.parse.urlencode(params)
+        request = urllib.request.Request(f"{NVD_ENDPOINT}?{query}", headers=headers)
+        with urllib.request.urlopen(request, timeout=30.0) as response:  # noqa: S310
+            payload = json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"NVD request failed: {exc}") from exc
     time.sleep(0.2)
     return payload.get("vulnerabilities") or []
@@ -134,9 +135,11 @@ def sync_from_nvd(output: Path | None = None, logger: Any = None) -> int:
     if logger:
         logger.info("NVD returned %d record(s)", len(records))
     merged, added = merge(records, existing)
+    if target.suffix != ".json":
+        target = target.with_suffix(".json")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
-        yaml.safe_dump(merged, sort_keys=False, allow_unicode=True, width=100),
+        json.dumps(merged, indent=1, ensure_ascii=False),
         encoding="utf-8",
     )
     return added
