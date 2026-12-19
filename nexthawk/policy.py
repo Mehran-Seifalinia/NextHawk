@@ -79,7 +79,7 @@ class SafetyPolicy:
     max_requests_per_second: float = 5.0
     timeout: float = 10.0
     follow_redirects: bool = False
-    user_agent: str = "NextHawk/0.2.3 (+https://github.com/Mehran-Seifalinia/NextHawk)"
+    user_agent: str = "NextHawk/0.2.4 (+https://github.com/Mehran-Seifalinia/NextHawk)"
     dry_run: bool = False
 
     def require_intrusive(self, probe_name: str) -> None:

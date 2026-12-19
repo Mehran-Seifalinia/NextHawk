@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-19
+
+### Fixed
+
+- The image optimiser was reported as an SSRF surface whenever it answered a same-origin
+  image, which is the documented default of every Next.js deployment with the optimiser
+  enabled. On a real target the optimiser rejected every foreign host with
+  `"url" parameter is not allowed`, yet the scan still reported SSRF. The check now requests
+  a host that cannot be on any allow-list and reports only when it is not rejected.
+- The rejection is recognised from the Next.js error text, so a correctly configured
+  allow-list, a disabled optimiser and an ambiguous gateway error all stay silent.
+
+### Added
+
+- `tests/test_image_ssrf.py`, six cases covering a rejecting allow-list, an invalid URL, a
+  hostname rejection, an open optimiser, a disabled optimiser and an ambiguous answer.
+
 ## [0.2.3] - 2026-12-19
 
 ### Fixed
@@ -177,7 +194,8 @@ All notable changes to this project are documented here. The format follows
   an App Router deployment served by Turbopack is best effort.
 - Credentials are never written to a report; only header names and cookie counts are recorded.
 
-[Unreleased]: https://github.com/Mehran-Seifalinia/NextHawk/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/Mehran-Seifalinia/NextHawk/compare/v0.2.4...HEAD
+[0.2.4]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.2.4
 [0.2.3]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.2.3
 [0.2.2]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.2.2
 [0.2.1]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.2.1

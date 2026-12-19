@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexthawk"
-version = "0.2.3"
+version = "0.2.4"
 description = "A focused security scanner for Next.js applications: fingerprinting, sensitive paths, misconfigurations, CVEs and POC reports."
 readme = "README.md"
 requires-python = ">=3.11"

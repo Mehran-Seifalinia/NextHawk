@@ -26,6 +26,15 @@ def _is_cross_origin(location: str) -> bool:
     return bool(parsed.scheme and parsed.netloc)
 
 
+def _short(text: str, limit: int = 120) -> str:
+    """Make a response body readable in one evidence line."""
+    cleaned = "".join(
+        char if char.isprintable() or char in " \n\t" else " " for char in (text or "")
+    )
+    collapsed = " ".join(cleaned.split())
+    return collapsed if len(collapsed) <= limit else collapsed[: limit - 1] + "..."
+
+
 @dataclass
 class SsrfScanner:
     """Detect endpoints that make the server fetch a URL on the caller's behalf.
@@ -52,48 +61,77 @@ class SsrfScanner:
         return findings
 
     def _image_optimizer(self) -> list[Finding]:
+        """Report the optimiser only when its allow-list actually fails.
+
+        An optimiser that answers a same-origin image proves nothing: every
+        Next.js deployment with the optimiser enabled does that, and it is the
+        documented, default behaviour. The endpoint only becomes an SSRF surface
+        when it fetches a host that ``images.remotePatterns`` does not list, so
+        the check looks for exactly that rejection.
+        """
         local = "/favicon.ico"
         probe = self.client.get(f"/_next/image?url={quote(local, safe='')}&w=64&q=75")
         if probe.error or probe.status not in {200, 304}:
             return []
-        content_type = probe.header("content-type").lower()
-        if "image/" not in content_type:
+        if "image/" not in probe.header("content-type").lower():
             return []
-        return [
-            Finding(
-                id="ssrf:image-optimizer",
-                title="Image optimiser is reachable and fetches server-side",
-                category=Category.SSRF,
-                severity=Severity.LOW,
-                confidence=Confidence.FIRM,
-                description=(
-                    "The /_next/image endpoint returns an optimised image, which means the "
-                    "server performs the fetch. Whether it can be pointed at an arbitrary host "
-                    "depends on images.remotePatterns and on the Next.js version."
-                ),
-                impact=(
-                    "A permissive remotePatterns configuration turns this endpoint into a "
-                    "server-side request proxy for internal services."
-                ),
-                remediation=(
-                    "Keep images.remotePatterns to explicit hosts and paths, and upgrade past "
-                    "the advisories that bypass the allow-list."
-                ),
-                evidence=[
-                    Evidence(
-                        request=f"GET {probe.url}",
-                        response=probe.describe(160),
-                        note="same-origin resource, no foreign host was contacted",
-                    )
-                ],
-                references=["https://nextjs.org/docs/app/api-reference/components/image#remotepatterns"],
-                tags=["image", "ssrf", "fetch"],
-                false_positive_notes=(
-                    "Reachability alone does not prove an arbitrary-host fetch; confirm the "
-                    "remotePatterns configuration or run the version-based CVE check."
-                ),
-            )
-        ]
+
+        # Ask for a host that cannot be on any allow-list, and read the answer.
+        # The request stays inert: the probe host resolves nowhere, and the
+        # scanner never contacts it.
+        foreign = "nexthawk-ssrf-probe.invalid/favicon.ico"
+        attempt = self.client.get(
+            f"/_next/image?url={quote('https://' + foreign, safe='')}&w=64&q=75"
+        )
+        if attempt.error or attempt.status is None:
+            return []
+        body = (attempt.text or "").lower()
+        rejected = attempt.status >= 400 and (
+            "not allowed" in body or "invalid" in body or "hostname" in body
+        )
+        if rejected:
+            # The allow-list held, so this is not a finding.
+            return []
+        if attempt.status < 400:
+            # The optimiser fetched a host outside the allow-list.
+            return [
+                Finding(
+                    id="ssrf:image-optimizer-open",
+                    title="Image optimiser fetches hosts outside its allow-list",
+                    category=Category.SSRF,
+                    severity=Severity.HIGH,
+                    confidence=Confidence.CONFIRMED,
+                    description=(
+                        f"GET /_next/image with url=https://{foreign} did not reject the host, "
+                        "so images.remotePatterns is not restricting the fetcher. The server "
+                        "issues the request, which makes the endpoint a server-side fetch proxy."
+                    ),
+                    impact=(
+                        "Internal services and cloud metadata endpoints can be reached from the "
+                        "application server when the network permits it."
+                    ),
+                    remediation=(
+                        "Set images.remotePatterns to explicit hosts and paths, and never leave "
+                        "it open. Upgrade past the advisories that bypass the allow-list."
+                    ),
+                    evidence=[
+                        Evidence(
+                            request=f"GET {attempt.url}",
+                            response=f"HTTP {attempt.status} | {_short(attempt.text)}",
+                            note=(
+                                "the foreign host was not rejected; the probe host resolves "
+                                "nowhere, so the response proves acceptance, not fetching"
+                            ),
+                        )
+                    ],
+                    references=[
+                        "https://nextjs.org/docs/app/api-reference/components/image#remotepatterns"
+                    ],
+                    tags=["image", "ssrf", "fetch"],
+                )
+            ]
+        # An ambiguous answer is not evidence either way; stay silent.
+        return []
 
     def _open_redirect_candidates(self) -> list[Finding]:
         """Detect a redirect whose target is actually taken from a parameter.
