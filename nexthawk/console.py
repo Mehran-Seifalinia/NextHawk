@@ -84,10 +84,17 @@ def _print_summary(report: Report) -> None:
 
 
 def _print_table(report: Report, color: bool, limit: int) -> None:
-    findings = sorted(report.findings, key=lambda item: item.sort_key())
+    findings = _table_order(report.findings)
     if not findings:
         print(_paint("no finding matched the enabled checks", "\033[32m", color))
         return
+    total = len(report.findings)
+    if total > len(findings):
+        print(
+            f"{total} finding(s) in total; the highest severity of each category is shown. "
+            "Use --verbose-report for the full list."
+        )
+        print()
 
     headers = ("severity", "category", "what was found", "confidence")
     rows: list[tuple[str, ...]] = []
@@ -132,6 +139,55 @@ def _print_table(report: Report, color: bool, limit: int) -> None:
     if len(findings) > limit:
         print(f"{len(findings) - limit} more finding(s) in the report")
         print("pass --verbose-report to list them all here")
+    print()
+    for position, finding in enumerate(findings[:limit], start=1):
+        _print_detail(finding, position, color)
+
+
+def _table_order(findings: list) -> list:
+    """Keep the worst finding of every category, then sort by severity.
+
+    Without this a target with forty CVE matches pushed every other finding off
+    the table, so a misconfiguration or an exposed path was invisible.
+    """
+    best: dict[str, object] = {}
+    for finding in sorted(findings, key=lambda item: item.sort_key()):
+        key = finding.category.value
+        if key not in best:
+            best[key] = finding
+    return sorted(best.values(), key=lambda item: item.sort_key())
+
+
+def _print_detail(finding, position: int, color: bool) -> None:
+    """Print where a finding was observed, what was sent and what came back."""
+    paint = _COLORS.get(finding.severity, "")
+    header = f"[{position}] {finding.severity.value.upper()} - {finding.title}"
+    print(_paint(header, paint, color))
+    evidence = finding.evidence[0] if finding.evidence else None
+    if evidence is not None and evidence.request:
+        print(f"    where : {_url_of(evidence.request)}")
+        print(f"    sent  : {evidence.request}")
+    if evidence is not None and evidence.response:
+        print(f"    got   : {_shorten(evidence.response, 160)}")
+    if finding.description:
+        print(f"    why   : {_shorten(finding.description, 170)}")
+    if evidence is not None and evidence.note:
+        print(f"    note  : {_shorten(evidence.note, 150)}")
+    if finding.remediation:
+        print(f"    fix   : {_shorten(finding.remediation, 150)}")
+    print()
+
+
+def _url_of(request: str) -> str:
+    parts = request.split(" ", 1)
+    return parts[1] if len(parts) == 2 else request
+
+
+def _shorten(text: str, limit: int) -> str:
+    """Make a response readable: strip control bytes and collapse whitespace."""
+    cleaned = "".join(char if char.isprintable() or char in " \n\t" else " " for char in text)
+    collapsed = " ".join(cleaned.split())
+    return collapsed if len(collapsed) <= limit else collapsed[: limit - 1] + "..."
 
 
 def _describe(finding) -> str:

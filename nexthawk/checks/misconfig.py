@@ -80,17 +80,36 @@ class MisconfigScanner:
         value = root.header("x-powered-by")
         if "next.js" not in value.lower():
             return []
+        has_version = any(char.isdigit() for char in value)
         return [
             Finding(
                 id="header:x-powered-by",
-                title="Next.js version disclosure via X-Powered-By",
+                title="Next.js is advertised through the X-Powered-By header",
                 category=Category.MISCONFIG,
                 severity=Severity.LOW,
                 confidence=Confidence.CONFIRMED,
-                description="The X-Powered-By header advertises the framework and its version.",
-                impact="Helps an attacker pick a matching exploit without any active probing.",
+                description=(
+                    f"GET {root.url} returned `x-powered-by: {value}`. Next.js sets this header "
+                    "by default; it confirms the framework"
+                    + (" and includes a version number." if has_version else " but carries no version.")
+                    + " Its absence would also mean `poweredByHeader: false`."
+                ),
+                impact=(
+                    "An attacker learns the framework without probing."
+                    if has_version
+                    else "An attacker learns the framework without probing; the version still "
+                    "has to be obtained elsewhere."
+                ),
                 remediation="Set poweredByHeader: false in next.config.js and remove the header at the proxy.",
-                evidence=[Evidence(request=f"GET {root.url}", response=f"x-powered-by: {value}")],
+                evidence=[
+                    Evidence(
+                        request=f"GET {root.url}",
+                        response=f"x-powered-by: {value}",
+                        note="framework disclosure only"
+                        if not has_version
+                        else "framework and version disclosure",
+                    )
+                ],
                 tags=["headers", "fingerprint"],
             )
         ]

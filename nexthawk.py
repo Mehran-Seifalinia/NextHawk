@@ -1977,17 +1977,36 @@ class MisconfigScanner:
         value = root.header("x-powered-by")
         if "next.js" not in value.lower():
             return []
+        has_version = any(char.isdigit() for char in value)
         return [
             Finding(
                 id="header:x-powered-by",
-                title="Next.js version disclosure via X-Powered-By",
+                title="Next.js is advertised through the X-Powered-By header",
                 category=Category.MISCONFIG,
                 severity=Severity.LOW,
                 confidence=Confidence.CONFIRMED,
-                description="The X-Powered-By header advertises the framework and its version.",
-                impact="Helps an attacker pick a matching exploit without any active probing.",
+                description=(
+                    f"GET {root.url} returned `x-powered-by: {value}`. Next.js sets this header "
+                    "by default; it confirms the framework"
+                    + (" and includes a version number." if has_version else " but carries no version.")
+                    + " Its absence would also mean `poweredByHeader: false`."
+                ),
+                impact=(
+                    "An attacker learns the framework without probing."
+                    if has_version
+                    else "An attacker learns the framework without probing; the version still "
+                    "has to be obtained elsewhere."
+                ),
                 remediation="Set poweredByHeader: false in next.config.js and remove the header at the proxy.",
-                evidence=[Evidence(request=f"GET {root.url}", response=f"x-powered-by: {value}")],
+                evidence=[
+                    Evidence(
+                        request=f"GET {root.url}",
+                        response=f"x-powered-by: {value}",
+                        note="framework disclosure only"
+                        if not has_version
+                        else "framework and version disclosure",
+                    )
+                ],
                 tags=["headers", "fingerprint"],
             )
         ]
@@ -2236,38 +2255,76 @@ class SsrfScanner:
         ]
 
     def _open_redirect_candidates(self) -> list[Finding]:
-        """Look for redirect parameters that could carry an absolute URL."""
-        probe = self.client.get("/?next=https://example.org/")
-        if probe.error or not probe.status:
-            return []
-        location = probe.header("location")
-        if not location:
-            return []
-        return [
-            Finding(
-                id="ssrf:redirect-parameter",
-                title="Redirect parameter is reflected into a Location header",
-                category=Category.SSRF,
-                severity=Severity.MEDIUM,
-                confidence=Confidence.TENTATIVE,
-                description=(
-                    "A query parameter influenced the Location header. If the server follows "
-                    "the redirect itself, for example inside a Server Action, this becomes an "
-                    "SSRF vector (see CVE-2024-34351)."
-                ),
-                impact="Server-side requests to arbitrary hosts when the redirect is followed server-side.",
-                remediation="Allow-list redirect targets and never follow a redirect derived from user input.",
-                evidence=[
-                    Evidence(
-                        request=f"GET {probe.url}",
-                        response=f"Location: {location[:200]}",
-                        note="candidate only, manual confirmation required",
-                    )
-                ],
-                tags=["redirect", "ssrf"],
-                false_positive_notes="A reflected Location header alone is not an SSRF proof.",
-            )
-        ]
+        """Detect a redirect whose target is actually taken from a parameter.
+
+        A bare ``Location`` header proves nothing: many sites redirect every
+        request to a canonical host, a login page or a trailing-slash variant
+        regardless of the query string. The parameter must change the target
+        for the finding to mean anything, so the baseline request without the
+        parameter is compared first.
+        """
+        marker = "nexthawk-redirect-probe.example"
+        variants = (
+            "/?next=" + marker,
+            "/?redirect=" + marker,
+            "/?returnTo=" + marker,
+            "/?callbackUrl=" + marker,
+        )
+        baseline = self.client.get("/")
+        baseline_location = baseline.header("location").strip()
+
+        for path in variants:
+            probe = self.client.get(path)
+            if probe.error or not probe.status:
+                continue
+            location = probe.header("location").strip()
+            if not location:
+                continue
+            # The parameter must appear in the target; otherwise the redirect is
+            # unrelated to it.
+            if marker not in location:
+                continue
+            # And it must differ from the answer the same request gets without
+            # the parameter, so a fixed canonical redirect is not reported.
+            if location == baseline_location:
+                continue
+            return [
+                Finding(
+                    id="ssrf:redirect-parameter",
+                    title="Redirect target is taken from a query parameter",
+                    category=Category.SSRF,
+                    severity=Severity.MEDIUM,
+                    confidence=Confidence.FIRM,
+                    description=(
+                        f"GET {path} answered with a Location header that contains "
+                        f"the supplied value, while GET / did not redirect there. If the "
+                        "server follows this redirect itself, for example inside a Server "
+                        "Action, it becomes an SSRF vector (see CVE-2024-34351)."
+                    ),
+                    impact=(
+                        "Server-side requests to an attacker-chosen host when the redirect "
+                        "is followed on the server rather than by the browser."
+                    ),
+                    remediation=(
+                        "Allow-list redirect targets, reject absolute URLs and never follow "
+                        "a redirect derived from user input."
+                    ),
+                    evidence=[
+                        Evidence(
+                            request=f"GET {self.client.absolute(path)}",
+                            response=f"Location: {location[:200]}",
+                            note=f"the supplied value appears in the target; GET {self.client.absolute('/')} returned {baseline_location[:80] or 'no Location'}",
+                        )
+                    ],
+                    references=["https://github.com/advisories/GHSA-fr5h-rqp8-mj6g"],
+                    tags=["redirect", "ssrf"],
+                    false_positive_notes=(
+                        "Confirmed only when the parameter value reaches the Location header "
+                        "and changes it, so a fixed canonical redirect is not reported."
+                    ),
+                )
+            ]
+        return []
 
 
 # --------------------------------------------------------------------------
@@ -3247,10 +3304,17 @@ def _print_summary(report: Report) -> None:
 
 
 def _print_table(report: Report, color: bool, limit: int) -> None:
-    findings = sorted(report.findings, key=lambda item: item.sort_key())
+    findings = _table_order(report.findings)
     if not findings:
         print(_paint("no finding matched the enabled checks", "\033[32m", color))
         return
+    total = len(report.findings)
+    if total > len(findings):
+        print(
+            f"{total} finding(s) in total; the highest severity of each category is shown. "
+            "Use --verbose-report for the full list."
+        )
+        print()
 
     headers = ("severity", "category", "what was found", "confidence")
     rows: list[tuple[str, ...]] = []
@@ -3295,6 +3359,55 @@ def _print_table(report: Report, color: bool, limit: int) -> None:
     if len(findings) > limit:
         print(f"{len(findings) - limit} more finding(s) in the report")
         print("pass --verbose-report to list them all here")
+    print()
+    for position, finding in enumerate(findings[:limit], start=1):
+        _print_detail(finding, position, color)
+
+
+def _table_order(findings: list) -> list:
+    """Keep the worst finding of every category, then sort by severity.
+
+    Without this a target with forty CVE matches pushed every other finding off
+    the table, so a misconfiguration or an exposed path was invisible.
+    """
+    best: dict[str, object] = {}
+    for finding in sorted(findings, key=lambda item: item.sort_key()):
+        key = finding.category.value
+        if key not in best:
+            best[key] = finding
+    return sorted(best.values(), key=lambda item: item.sort_key())
+
+
+def _print_detail(finding, position: int, color: bool) -> None:
+    """Print where a finding was observed, what was sent and what came back."""
+    paint = _COLORS.get(finding.severity, "")
+    header = f"[{position}] {finding.severity.value.upper()} - {finding.title}"
+    print(_paint(header, paint, color))
+    evidence = finding.evidence[0] if finding.evidence else None
+    if evidence is not None and evidence.request:
+        print(f"    where : {_url_of(evidence.request)}")
+        print(f"    sent  : {evidence.request}")
+    if evidence is not None and evidence.response:
+        print(f"    got   : {_shorten(evidence.response, 160)}")
+    if finding.description:
+        print(f"    why   : {_shorten(finding.description, 170)}")
+    if evidence is not None and evidence.note:
+        print(f"    note  : {_shorten(evidence.note, 150)}")
+    if finding.remediation:
+        print(f"    fix   : {_shorten(finding.remediation, 150)}")
+    print()
+
+
+def _url_of(request: str) -> str:
+    parts = request.split(" ", 1)
+    return parts[1] if len(parts) == 2 else request
+
+
+def _shorten(text: str, limit: int) -> str:
+    """Make a response readable: strip control bytes and collapse whitespace."""
+    cleaned = "".join(char if char.isprintable() or char in " \n\t" else " " for char in text)
+    collapsed = " ".join(cleaned.split())
+    return collapsed if len(collapsed) <= limit else collapsed[: limit - 1] + "..."
 
 
 def _describe(finding) -> str:
@@ -3640,6 +3753,23 @@ def _cve_to_finding(result, fingerprint: Fingerprint) -> Finding:
         tags=list(advisory.tags),
         evidence=[Evidence(**item) for item in result.evidence],
     )
+    # Every CVE finding must say where the decision came from, otherwise a row
+    # in the table is unverifiable. The version fingerprint is the location.
+    if not finding.evidence:
+        finding.evidence.append(
+            Evidence(
+                request=f"GET {fingerprint.url}/",
+                response=(
+                    f"next.js: yes, version {fingerprint.version} "
+                    f"({fingerprint.version_confidence.value}), "
+                    f"router {fingerprint.router or 'unknown'}"
+                ),
+                note=(
+                    "the detected version falls inside the advisory range; "
+                    "no HTTP probe can confirm this one safely"
+                ),
+            )
+        )
     if advisory.detection_idea:
         finding.tags = list(dict.fromkeys([*finding.tags, "has-detection-idea"]))
         finding.evidence.append(
@@ -3730,17 +3860,21 @@ class Scanner:
             database = AdvisoryDatabase.load(options.db_path)
             scanner = CveScanner(client=client, database=database)
             results = scanner.scan(parse_version(fingerprint.version), None)
+            cve_findings = 0
             for result in results:
                 if result.verdict is Verdict.NOT_VULNERABLE:
                     continue
                 findings.append(_cve_to_finding(result, fingerprint))
+                cve_findings += 1
             confirmed_negative = [r for r in results if r.verdict is Verdict.NOT_VULNERABLE]
             if fingerprint.version is None:
                 # Not a finding: the target is not unsafe because it hides its
                 # version. It is recorded as a note so the report can explain why
                 # the CVE engine produced nothing.
                 notes.append(_undetermined_version_note(database))
-            progress and progress.done("advisories", len(results))
+            # Report how many advisories became findings, not how many were read:
+            # "91 finding(s)" was misleading when most were unaffected.
+            progress and progress.done("advisories", cve_findings)
             if options.logger:
                 options.logger.info(
                     "cve engine: %d advisory(s) evaluated, %d unaffected",

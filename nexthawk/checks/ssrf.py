@@ -71,35 +71,73 @@ class SsrfScanner:
         ]
 
     def _open_redirect_candidates(self) -> list[Finding]:
-        """Look for redirect parameters that could carry an absolute URL."""
-        probe = self.client.get("/?next=https://example.org/")
-        if probe.error or not probe.status:
-            return []
-        location = probe.header("location")
-        if not location:
-            return []
-        return [
-            Finding(
-                id="ssrf:redirect-parameter",
-                title="Redirect parameter is reflected into a Location header",
-                category=Category.SSRF,
-                severity=Severity.MEDIUM,
-                confidence=Confidence.TENTATIVE,
-                description=(
-                    "A query parameter influenced the Location header. If the server follows "
-                    "the redirect itself, for example inside a Server Action, this becomes an "
-                    "SSRF vector (see CVE-2024-34351)."
-                ),
-                impact="Server-side requests to arbitrary hosts when the redirect is followed server-side.",
-                remediation="Allow-list redirect targets and never follow a redirect derived from user input.",
-                evidence=[
-                    Evidence(
-                        request=f"GET {probe.url}",
-                        response=f"Location: {location[:200]}",
-                        note="candidate only, manual confirmation required",
-                    )
-                ],
-                tags=["redirect", "ssrf"],
-                false_positive_notes="A reflected Location header alone is not an SSRF proof.",
-            )
-        ]
+        """Detect a redirect whose target is actually taken from a parameter.
+
+        A bare ``Location`` header proves nothing: many sites redirect every
+        request to a canonical host, a login page or a trailing-slash variant
+        regardless of the query string. The parameter must change the target
+        for the finding to mean anything, so the baseline request without the
+        parameter is compared first.
+        """
+        marker = "nexthawk-redirect-probe.example"
+        variants = (
+            "/?next=" + marker,
+            "/?redirect=" + marker,
+            "/?returnTo=" + marker,
+            "/?callbackUrl=" + marker,
+        )
+        baseline = self.client.get("/")
+        baseline_location = baseline.header("location").strip()
+
+        for path in variants:
+            probe = self.client.get(path)
+            if probe.error or not probe.status:
+                continue
+            location = probe.header("location").strip()
+            if not location:
+                continue
+            # The parameter must appear in the target; otherwise the redirect is
+            # unrelated to it.
+            if marker not in location:
+                continue
+            # And it must differ from the answer the same request gets without
+            # the parameter, so a fixed canonical redirect is not reported.
+            if location == baseline_location:
+                continue
+            return [
+                Finding(
+                    id="ssrf:redirect-parameter",
+                    title="Redirect target is taken from a query parameter",
+                    category=Category.SSRF,
+                    severity=Severity.MEDIUM,
+                    confidence=Confidence.FIRM,
+                    description=(
+                        f"GET {path} answered with a Location header that contains "
+                        f"the supplied value, while GET / did not redirect there. If the "
+                        "server follows this redirect itself, for example inside a Server "
+                        "Action, it becomes an SSRF vector (see CVE-2024-34351)."
+                    ),
+                    impact=(
+                        "Server-side requests to an attacker-chosen host when the redirect "
+                        "is followed on the server rather than by the browser."
+                    ),
+                    remediation=(
+                        "Allow-list redirect targets, reject absolute URLs and never follow "
+                        "a redirect derived from user input."
+                    ),
+                    evidence=[
+                        Evidence(
+                            request=f"GET {self.client.absolute(path)}",
+                            response=f"Location: {location[:200]}",
+                            note=f"the supplied value appears in the target; GET {self.client.absolute('/')} returned {baseline_location[:80] or 'no Location'}",
+                        )
+                    ],
+                    references=["https://github.com/advisories/GHSA-fr5h-rqp8-mj6g"],
+                    tags=["redirect", "ssrf"],
+                    false_positive_notes=(
+                        "Confirmed only when the parameter value reaches the Location header "
+                        "and changes it, so a fixed canonical redirect is not reported."
+                    ),
+                )
+            ]
+        return []

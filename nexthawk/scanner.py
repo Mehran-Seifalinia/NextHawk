@@ -104,6 +104,23 @@ def _cve_to_finding(result, fingerprint: Fingerprint) -> Finding:
         tags=list(advisory.tags),
         evidence=[Evidence(**item) for item in result.evidence],
     )
+    # Every CVE finding must say where the decision came from, otherwise a row
+    # in the table is unverifiable. The version fingerprint is the location.
+    if not finding.evidence:
+        finding.evidence.append(
+            Evidence(
+                request=f"GET {fingerprint.url}/",
+                response=(
+                    f"next.js: yes, version {fingerprint.version} "
+                    f"({fingerprint.version_confidence.value}), "
+                    f"router {fingerprint.router or 'unknown'}"
+                ),
+                note=(
+                    "the detected version falls inside the advisory range; "
+                    "no HTTP probe can confirm this one safely"
+                ),
+            )
+        )
     if advisory.detection_idea:
         finding.tags = list(dict.fromkeys([*finding.tags, "has-detection-idea"]))
         finding.evidence.append(
@@ -194,17 +211,21 @@ class Scanner:
             database = AdvisoryDatabase.load(options.db_path)
             scanner = CveScanner(client=client, database=database)
             results = scanner.scan(parse_version(fingerprint.version), None)
+            cve_findings = 0
             for result in results:
                 if result.verdict is Verdict.NOT_VULNERABLE:
                     continue
                 findings.append(_cve_to_finding(result, fingerprint))
+                cve_findings += 1
             confirmed_negative = [r for r in results if r.verdict is Verdict.NOT_VULNERABLE]
             if fingerprint.version is None:
                 # Not a finding: the target is not unsafe because it hides its
                 # version. It is recorded as a note so the report can explain why
                 # the CVE engine produced nothing.
                 notes.append(_undetermined_version_note(database))
-            progress and progress.done("advisories", len(results))
+            # Report how many advisories became findings, not how many were read:
+            # "91 finding(s)" was misleading when most were unaffected.
+            progress and progress.done("advisories", cve_findings)
             if options.logger:
                 options.logger.info(
                     "cve engine: %d advisory(s) evaluated, %d unaffected",
