@@ -1,0 +1,142 @@
+"""Advisory database synchronisation from the NVD API.
+
+Network access is optional and always explicit: ``nexthawk update-db --from-nvd``.
+The function merges new CVE identifiers into the bundled YAML without touching
+curated entries, so hand-written probes survive an update.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+import yaml
+
+from nexthawk.cve import DATA_DIR, DB_PATH
+
+NVD_ENDPOINT = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+DEFAULT_KEYWORD = "next.js"
+
+
+def _load_existing(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {"meta": {"schema": 1}, "advisories": []}
+    payload = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    payload.setdefault("advisories", [])
+    return payload
+
+
+def _severity_from_nvd(metrics: dict[str, Any]) -> str:
+    for key in ("cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+        items = metrics.get(key) or []
+        for item in items:
+            data = item.get("cvssData") or {}
+            severity = (data.get("baseSeverity") or item.get("baseSeverity") or "").lower()
+            if severity:
+                return severity
+    return "medium"
+
+
+def _cvss_from_nvd(metrics: dict[str, Any]) -> float | None:
+    for key in ("cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+        for item in metrics.get(key) or []:
+            score = (item.get("cvssData") or {}).get("baseScore")
+            if isinstance(score, (int, float)):
+                return float(score)
+    return None
+
+
+def _references(cve: dict[str, Any]) -> list[str]:
+    urls: list[str] = []
+    for ref in cve.get("references") or []:
+        url = ref.get("url")
+        if url:
+            urls.append(url)
+    return urls[:5]
+
+
+def fetch_recent(keyword: str = DEFAULT_KEYWORD, days: int = 120) -> list[dict[str, Any]]:
+    """Fetch CVE records that mention Next.js in the last ``days`` days."""
+    end = datetime.now(timezone.utc)
+    start = end - timedelta(days=days)
+    params = {
+        "keywordSearch": keyword,
+        "pubStartDate": start.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+        "pubEndDate": end.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+        "resultsPerPage": "100",
+    }
+    headers = {"User-Agent": "NextHawk/0.1.0"}
+    api_key = os.environ.get("NVD_API_KEY")
+    if api_key:
+        headers["apiKey"] = api_key
+    try:
+        response = httpx.get(NVD_ENDPOINT, params=params, headers=headers, timeout=30.0)
+        response.raise_for_status()
+        payload = response.json()
+    except (httpx.HTTPError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"NVD request failed: {exc}") from exc
+    time.sleep(0.2)
+    return payload.get("vulnerabilities") or []
+
+
+def merge(records: list[dict[str, Any]], existing: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """Merge NVD records into the curated database, keeping curated entries."""
+    known = {
+        (item.get("cve_id") or "").upper()
+        for item in existing.get("advisories", [])
+        if item.get("cve_id")
+    }
+    added = 0
+    for record in records:
+        cve = record.get("cve") or {}
+        cve_id = cve.get("id")
+        if not cve_id or cve_id.upper() in known:
+            continue
+        descriptions = cve.get("descriptions") or []
+        description = next(
+            (item.get("value", "") for item in descriptions if item.get("lang") == "en"), ""
+        )
+        if "next.js" not in description.lower():
+            continue
+        existing["advisories"].append(
+            {
+                "id": cve_id,
+                "cve_id": cve_id,
+                "title": description.split(".")[0][:140] or cve_id,
+                "severity": _severity_from_nvd(cve.get("metrics") or {}),
+                "cvss": _cvss_from_nvd(cve.get("metrics") or {}),
+                "category": "cve",
+                "affected": [],
+                "description": description,
+                "impact": "See the NVD record.",
+                "remediation": "Upgrade to a release outside the affected range.",
+                "references": _references(cve),
+                "detection": {"type": "version_only"},
+                "tags": ["nvd", "unreviewed"],
+            }
+        )
+        known.add(cve_id.upper())
+        added += 1
+    existing.setdefault("meta", {})["updated"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return existing, added
+
+
+def sync_from_nvd(output: Path | None = None, logger: Any = None) -> int:
+    """Fetch, merge and write the database. Returns the number of new entries."""
+    target = output or DB_PATH
+    existing = _load_existing(target)
+    records = fetch_recent()
+    if logger:
+        logger.info("NVD returned %d record(s)", len(records))
+    merged, added = merge(records, existing)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        yaml.safe_dump(merged, sort_keys=False, allow_unicode=True, width=100),
+        encoding="utf-8",
+    )
+    return added

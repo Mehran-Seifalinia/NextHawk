@@ -1,0 +1,134 @@
+meta:
+  schema: 1
+  notes: |
+    Curated overrides merged on top of the GitHub Advisory data by
+    scripts/build_cve_db.py. Every range here was checked against
+    https://api.github.com/advisories or the NVD record on 2025-12-19.
+
+advisories:
+  - id: CVE-2025-29927
+    cve_id: CVE-2025-29927
+    title: Authorization bypass in Next.js middleware
+    severity: critical
+    cvss: 9.1
+    category: auth_bypass
+    affected:
+      - { introduced: "12.0.0", fixed: "12.3.5" }
+      - { introduced: "13.0.0", fixed: "13.5.9" }
+      - { introduced: "14.0.0", fixed: "14.2.25" }
+      - { introduced: "15.0.0", fixed: "15.2.3" }
+    description: >
+      Next.js applications that use middleware for authorization can be bypassed by
+      sending a crafted x-middleware-subrequest header. The header makes the middleware
+      layer skip its execution, so protected routes render without a session check.
+    impact: >
+      An unauthenticated attacker reaches routes that are protected only by middleware,
+      including admin panels and gated API handlers.
+    remediation: >
+      Upgrade to 12.3.5, 13.5.9, 14.2.25 or 15.2.3 (or later). As a stop gap, strip the
+      x-middleware-subrequest header at the reverse proxy and enforce authorization
+      inside every route handler and server action.
+    references:
+      - https://github.com/advisories/GHSA-f82v-jwr5-mffw
+      - https://nvd.nist.gov/vuln/detail/CVE-2025-29927
+      - https://nextjs.org/blog/security-update-2025-03-21
+    detection:
+      type: middleware_bypass
+      protected_paths: []
+      marker_header: x-middleware-subrequest
+      marker_value: middleware:middleware:middleware:middleware:middleware
+    tags: [middleware, auth, github-advisory]
+
+  - id: CVE-2024-34351
+    cve_id: CVE-2024-34351
+    title: Server-side request forgery in Server Actions redirect handling
+    severity: high
+    cvss: 7.5
+    category: ssrf
+    affected:
+      - { introduced: "13.4.0", fixed: "14.1.1" }
+    description: >
+      When a Server Action redirects to a relative path, Next.js built the follow-up
+      request from the attacker-controlled Host header, which let an attacker make the
+      Next.js server issue a request to an arbitrary host.
+    impact: >
+      Internal service reachability from the application server, including cloud
+      metadata endpoints when the network allows it.
+    remediation: >
+      Upgrade to 14.1.1 or later. Reject unexpected Host headers at the edge and never
+      follow a redirect whose host is derived from user input.
+    references:
+      - https://github.com/advisories/GHSA-fr5h-rqp8-mj6g
+      - https://nvd.nist.gov/vuln/detail/CVE-2024-34351
+    detection:
+      type: host_header_ssrf
+      action_paths: []
+    tags: [server-actions, ssrf, host-header, github-advisory]
+
+  - id: CVE-2024-46982
+    cve_id: CVE-2024-46982
+    title: Cache poisoning in Pages Router ISR responses
+    severity: high
+    cvss: 7.5
+    category: cache_poisoning
+    affected:
+      - { introduced: "13.5.1", fixed: "13.5.7" }
+      - { introduced: "14.0.0", fixed: "14.2.10" }
+    description: >
+      A crafted request could poison the Next.js data cache for a Pages Router route that
+      uses incremental static regeneration, so the poisoned response was served to other
+      visitors.
+    impact: >
+      Attacker-controlled content or responses delivered to other users of the affected
+      route.
+    remediation: >
+      Upgrade to 13.5.7 or 14.2.10 (or later). Review cache keys for routes that vary on
+      headers and set Cache-Control explicitly at the CDN.
+    references:
+      - https://github.com/advisories/GHSA-gp8f-8m3g-qvj9
+      - https://nvd.nist.gov/vuln/detail/CVE-2024-46982
+    detection:
+      type: cache_header
+    tags: [cache, pages-router, github-advisory]
+
+  - id: CVE-2024-47831
+    cve_id: CVE-2024-47831
+    title: Denial of service in the image optimiser
+    severity: medium
+    cvss: 5.9
+    category: dos
+    affected:
+      - { introduced: "10.0.0", fixed: "14.2.7" }
+    description: >
+      The built-in image optimiser did not bound the resources used for unusual or nested
+      image requests, so a small number of requests could consume excessive CPU and memory.
+    impact: Resource exhaustion of the Node.js process that serves the application.
+    remediation: >
+      Upgrade to 14.2.7 or later, or disable the optimiser for untrusted remote sources and
+      restrict images.remotePatterns.
+    references:
+      - https://github.com/advisories/GHSA-g77x-44xx-532m
+      - https://nvd.nist.gov/vuln/detail/CVE-2024-47831
+    detection:
+      type: image_optimizer
+    tags: [image, dos, github-advisory]
+
+  - id: CVE-2022-23646
+    cve_id: CVE-2022-23646
+    title: Path traversal in the Next.js image optimiser
+    severity: medium
+    cvss: 5.3
+    category: xss
+    affected:
+      - { introduced: "10.0.0", fixed: "12.1.0" }
+    description: >
+      The image optimisation endpoint accepted crafted url parameters that led to
+      cross-site scripting when the optimised response was reflected into a page.
+    impact: Script execution in the origin of the application for crafted requests.
+    remediation: Upgrade to 12.1.0 or later.
+    references:
+      - https://github.com/advisories/GHSA-fmvm-x8mv-47mj
+      - https://nvd.nist.gov/vuln/detail/CVE-2022-23646
+    detection:
+      type: version_only
+    tags: [image, xss, github-advisory]

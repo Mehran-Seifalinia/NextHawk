@@ -1,0 +1,252 @@
+"""Scan orchestration: fingerprint first, then the enabled check modules."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from nexthawk.auth import AuthConfig
+from nexthawk.checks import (
+    BestPracticeScanner,
+    CveScanner,
+    MisconfigScanner,
+    PathScanner,
+    SsrfScanner,
+)
+from nexthawk.cve import AdvisoryDatabase
+from nexthawk.fingerprint import Fingerprinter
+from nexthawk.http import HttpClient
+from nexthawk.checks.paths import discover_routes
+from nexthawk.models import Category, Confidence, Evidence, Finding, Fingerprint, Severity, Verdict
+from nexthawk.policy import SafetyPolicy, Scope
+from nexthawk.report import Report
+from nexthawk.version import parse_version
+
+DEFAULT_CHECKS = ("paths", "misconfig", "cve", "best-practice", "ssrf")
+
+
+@dataclass
+class ScanOptions:
+    """User-facing scan configuration."""
+
+    target: str
+    checks: tuple[str, ...] = DEFAULT_CHECKS
+    policy: SafetyPolicy = field(default_factory=SafetyPolicy)
+    auth: AuthConfig = field(default_factory=AuthConfig)
+    scope: Scope | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+    db_path: Path | None = None
+    version_override: str | None = None
+    logger: Any = None
+
+
+def _poc_for(finding: Finding, base_url: str) -> list[str]:
+    """Build copy-paste commands that reproduce the observation."""
+    if finding.category is Category.CVE and finding.cve_id:
+        lines = [f"# Reproduce {finding.cve_id} against {base_url}"]
+        header = finding.tags[0] if finding.tags else ""
+        if "middleware" in " ".join(finding.tags):
+            lines += [
+                f"curl -s -o /dev/null -w '%{{http_code}}\\n' {base_url}/admin",
+                f"curl -s -o /dev/null -w '%{{http_code}}\\n' -H "
+                f"'x-middleware-subrequest: middleware:middleware:middleware:middleware:middleware' "
+                f"{base_url}/admin",
+                "# a 200 on the second request where the first returned 307/401 means bypass",
+            ]
+        else:
+            lines += [
+                f"npx --yes next@latest --version  # compare with the detected version",
+                f"# advisory: {finding.references[0] if finding.references else 'see report'}",
+            ]
+        return lines
+    for evidence in finding.evidence:
+        request = evidence.request.split(" ", 1)
+        if len(request) == 2 and request[0] in {"GET", "HEAD", "OPTIONS", "POST"}:
+            return [f"curl -i -X {request[0]} {request[1]}"]
+    return [f"curl -i {base_url}{finding.id.replace('path:', '')}" if finding.id.startswith("path:") else ""]
+
+
+def _undetermined_version_finding(database: AdvisoryDatabase) -> Finding:
+    """Explain that the CVE engine was skipped because the version is unknown."""
+    lines = [f"{advisory.id}" for advisory in database.advisories[:12]]
+    return Finding(
+        id="cve:version-undetermined",
+        title="Next.js version could not be determined, CVE evaluation skipped",
+        category=Category.CVE,
+        severity=Severity.INFO,
+        confidence=Confidence.CONFIRMED,
+        description=(
+            "Next.js was detected, but no reliable version signal was found, so none of the "
+            f"{len(database)} bundled advisories could be attributed to this deployment. "
+            "Reporting every advisory as potentially applicable would be noise, not a finding."
+        ),
+        impact=(
+            "Vulnerable deployments whose version is not exposed are not flagged automatically."
+        ),
+        remediation=(
+            "Re-run with --version-override after reading next/package.json or the lockfile, "
+            "or obtain the version from the build pipeline."
+        ),
+        evidence=[
+            Evidence(
+                note=(
+                    "No __NEXT_DATA__ build metadata, no version string in error pages and no "
+                    "known webpack chunk hash matched."
+                )
+            )
+        ],
+        tags=["cve", "fingerprint"],
+        false_positive_notes=(
+            "This is not a vulnerability. It states that the CVE check had no version input. "
+            f"Example advisory ids in the database: {', '.join(lines)}."
+        ),
+        poc=["nexthawk scan <target> --version-override 15.1.0 --checks cve"],
+    )
+
+
+def _cve_to_finding(result, fingerprint: Fingerprint) -> Finding:
+    advisory = result.advisory
+    vulnerable = result.verdict is Verdict.VULNERABLE
+    suggested = advisory.fixed_hint(parse_version(fingerprint.version) or parse_version("0.0.0"))
+    severity = advisory.severity if vulnerable or result.verdict is Verdict.INCONCLUSIVE else advisory.severity
+    finding = Finding(
+        id=advisory.id,
+        title=advisory.title,
+        category=Category.CVE,
+        severity=severity,
+        confidence=result.confidence,
+        description=advisory.description,
+        impact=advisory.impact,
+        remediation=advisory.remediation,
+        references=list(advisory.references),
+        cve_id=advisory.cve_id,
+        cvss=advisory.cvss,
+        cvss_vector=advisory.cvss_vector,
+        verdict=result.verdict,
+        detected_version=fingerprint.version,
+        tags=list(advisory.tags),
+        evidence=[Evidence(**item) for item in result.evidence],
+    )
+    if result.reason:
+        finding.false_positive_notes = result.reason
+    if vulnerable and suggested:
+        finding.remediation = f"{advisory.remediation.rstrip()} Suggested fix: {suggested} or later."
+    finding.tags = list(dict.fromkeys([*finding.tags, advisory.id, advisory.cve_id or advisory.id]))
+    return finding
+
+
+@dataclass
+class Scanner:
+    """Owns the HTTP client and runs the requested check modules."""
+
+    options: ScanOptions
+    client: HttpClient | None = None
+
+    def run(self) -> Report:
+        options = self.options
+        scope = options.scope or Scope.from_target(options.target)
+        scope.check(options.target)
+        base = options.target.rstrip("/")
+        if not base.startswith(("http://", "https://")):
+            base = f"https://{base}"
+        client = self.client or HttpClient(
+            base_url=base,
+            scope=scope,
+            policy=options.policy,
+            auth=options.auth,
+            extra_headers=options.headers,
+            logger=options.logger,
+        )
+        self.client = client
+        started = datetime.now(timezone.utc)
+        findings: list[Finding] = []
+
+        fingerprint = Fingerprinter(client).scan(base)
+        if options.version_override:
+            fingerprint.version = options.version_override
+            fingerprint.version_confidence = (
+                Confidence.FIRM if fingerprint.is_nextjs else Confidence.TENTATIVE
+            )
+            fingerprint.signals["version_source"] = "operator-override"
+        if options.logger:
+            options.logger.info(
+                "fingerprint: nextjs=%s version=%s router=%s build_id=%s",
+                fingerprint.is_nextjs,
+                fingerprint.version,
+                fingerprint.router,
+                fingerprint.build_id,
+            )
+
+        if "paths" in options.checks and fingerprint.is_nextjs:
+            routes = discover_routes(client)
+            findings.extend(
+                PathScanner(client).scan(fingerprint.build_id, routes, fingerprint.router)
+            )
+        if "misconfig" in options.checks:
+            findings.extend(MisconfigScanner(client).scan())
+        if "ssrf" in options.checks and fingerprint.is_nextjs:
+            findings.extend(SsrfScanner(client).scan())
+        if "best-practice" in options.checks and fingerprint.is_nextjs:
+            findings.extend(BestPracticeScanner(client).scan(fingerprint))
+        if "cve" in options.checks and fingerprint.is_nextjs:
+            database = AdvisoryDatabase.load(options.db_path)
+            scanner = CveScanner(client=client, database=database)
+            results = scanner.scan(parse_version(fingerprint.version), None)
+            for result in results:
+                if result.verdict is Verdict.NOT_VULNERABLE:
+                    continue
+                findings.append(_cve_to_finding(result, fingerprint))
+            confirmed_negative = [r for r in results if r.verdict is Verdict.NOT_VULNERABLE]
+            if fingerprint.version is None:
+                findings.append(_undetermined_version_finding(database))
+            if options.logger:
+                options.logger.info(
+                    "cve engine: %d advisory(s) evaluated, %d unaffected",
+                    len(results),
+                    len(confirmed_negative),
+                )
+
+        findings = _deduplicate(findings)
+
+        for finding in findings:
+            if not finding.poc:
+                finding.poc = [line for line in _poc_for(finding, base) if line]
+
+        report = Report(
+            target=base,
+            fingerprint=fingerprint,
+            findings=findings,
+            started_at=started,
+            finished_at=datetime.now(timezone.utc),
+            request_count=len(client.history),
+            options={
+                "checks": list(options.checks),
+                "intrusive": options.policy.allow_intrusive,
+                "dry_run": options.policy.dry_run,
+                "authenticated": options.auth.enabled,
+            },
+        )
+        return report
+
+
+def _deduplicate(findings: list[Finding]) -> list[Finding]:
+    """Drop duplicate ids, keeping the highest-severity instance of each."""
+    aliases = {"bp:source-maps": "exposure:source-map"}
+    best: dict[str, Finding] = {}
+    order: list[str] = []
+    for finding in findings:
+        finding.id = aliases.get(finding.id, finding.id)
+        current = best.get(finding.id)
+        if current is None:
+            best[finding.id] = finding
+            order.append(finding.id)
+            continue
+        if finding.severity.rank > current.severity.rank:
+            best[finding.id] = finding
+        elif finding.severity.rank == current.severity.rank and len(finding.evidence) > len(
+            current.evidence
+        ):
+            best[finding.id] = finding
+    return [best[key] for key in order]

@@ -1,0 +1,155 @@
+meta:
+  schema: 1
+  notes: |
+    Well-known and sensitive paths for Next.js deployments. Requests marked
+    intrusive change state or exercise a vulnerable code path and are skipped
+    unless --allow-intrusive is set.
+
+paths:
+  - path: /_next/static/chunks/webpack.js
+    method: GET
+    category: sensitive_path
+    severity: info
+    description: Webpack runtime chunk served by Next.js.
+    intrusive: false
+
+  - path: /_next/webpack-hmr
+    method: GET
+    category: misconfig
+    severity: medium
+    description: Hot module reload endpoint. A 200 response means a development build is exposed.
+    intrusive: false
+
+  - path: /_next/data/
+    method: GET
+    category: sensitive_path
+    severity: info
+    description: Build data prefix; reveals whether the Pages Router data endpoint is enabled.
+    intrusive: false
+    router: pages
+
+  - path: /build-manifest.json
+    method: GET
+    category: info_disclosure
+    severity: low
+    description: Build manifest mapping routes to chunks; leaks page names and chunk layout.
+    intrusive: false
+
+  - path: /app-build-manifest.json
+    method: GET
+    category: info_disclosure
+    severity: low
+    description: App Router build manifest; leaks route segments of the App Router tree.
+    intrusive: false
+
+  - path: /_next/static/chunks/app/page.js.map
+    method: GET
+    category: info_disclosure
+    severity: medium
+    description: Source map of an App Router chunk; may expose original server and client code.
+    intrusive: false
+
+  - path: /.next/BUILD_ID
+    method: GET
+    category: info_disclosure
+    severity: high
+    description: Build metadata that should never be served over HTTP.
+    intrusive: false
+
+  - path: /next.config.js
+    method: GET
+    category: info_disclosure
+    severity: high
+    description: Next.js configuration file; leaks env layout and integration secrets.
+    intrusive: false
+
+  - path: /next.config.mjs
+    method: GET
+    category: info_disclosure
+    severity: high
+    description: Next.js configuration file (ESM variant).
+    intrusive: false
+
+  - path: /.env
+    method: GET
+    category: info_disclosure
+    severity: critical
+    description: Environment file; should never be reachable from the web root.
+    intrusive: false
+
+  - path: /.env.local
+    method: GET
+    category: info_disclosure
+    severity: critical
+    description: Local environment file; usually contains database and API credentials.
+    intrusive: false
+
+  - path: /.env.production
+    method: GET
+    category: info_disclosure
+    severity: critical
+    description: Production environment file; usually contains live credentials.
+    intrusive: false
+
+  - path: /vercel.json
+    method: GET
+    category: misconfig
+    severity: low
+    description: Vercel project configuration; leaks routing rules and build settings.
+    intrusive: false
+
+  - path: /middleware.js
+    method: GET
+    category: info_disclosure
+    severity: medium
+    description: Middleware source; exposes authorization logic.
+    intrusive: false
+
+  - path: /instrumentation.js
+    method: GET
+    category: info_disclosure
+    severity: low
+    description: Instrumentation hook source.
+    intrusive: false
+
+  - path: /api/auth/session
+    method: GET
+    category: sensitive_path
+    severity: info
+    description: NextAuth session endpoint; confirms NextAuth and returns the session shape.
+    intrusive: false
+
+  - path: /api/auth/csrf
+    method: GET
+    category: sensitive_path
+    severity: info
+    description: NextAuth CSRF endpoint; confirms NextAuth without authenticating.
+    intrusive: false
+
+  - path: /api/auth/providers
+    method: GET
+    category: sensitive_path
+    severity: low
+    description: NextAuth provider list; discloses which identity providers are configured.
+    intrusive: false
+
+  - path: /robots.txt
+    method: GET
+    category: sensitive_path
+    severity: info
+    description: Robots file; frequently lists disallowed administrative paths.
+    intrusive: false
+
+  - path: /sitemap.xml
+    method: GET
+    category: sensitive_path
+    severity: info
+    description: Sitemap; useful for discovering routes to test.
+    intrusive: false
+
+  - path: /_vercel/insights/script.js
+    method: GET
+    category: sensitive_path
+    severity: info
+    description: Vercel insights script; confirms hosting on Vercel.
+    intrusive: false

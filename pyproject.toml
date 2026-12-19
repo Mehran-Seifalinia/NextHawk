@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nexthawk"
+version = "0.1.0"
+description = "A focused security scanner for Next.js applications: fingerprinting, sensitive paths, misconfigurations, CVEs and POC reports."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Mehran Seifalinia", email = "Mehran.seifalinia@gmail.com" }]
+keywords = ["security", "scanner", "nextjs", "pentest", "cve", "poc"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Information Technology",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security",
+]
+dependencies = [
+  "httpx>=0.27",
+  "pyyaml>=6.0",
+  "rich>=13.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pytest-cov>=5.0"]
+
+[project.scripts]
+nexthawk = "nexthawk.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/Mehran-Seifalinia/NextHawk"
+Repository = "https://github.com/Mehran-Seifalinia/NextHawk"
+Issues = "https://github.com/Mehran-Seifalinia/NextHawk/issues"
+
+[tool.setuptools.packages.find]
+include = ["nexthawk*"]
+
+[tool.setuptools.package-data]
+nexthawk = ["data/*.yaml", "data/*.json", "templates/*.j2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
