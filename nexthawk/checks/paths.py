@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -22,6 +23,15 @@ _ENV_RE = re.compile(r"^[A-Z0-9_]{3,}=(.+)$", re.MULTILINE)
 _SECRET_HINTS = re.compile(
     r"(STRIPE|DATABASE_URL|SECRET|PRIVATE_KEY|API_KEY|ACCESS_TOKEN|AUTH_SECRET|SMTP|MONGO)",
     re.IGNORECASE,
+)
+
+# A site that answers every unknown path with the same document (a catch-all or
+# a client-rendered 404 served with 200) would otherwise produce a finding for
+# every path in the list. Two impossible paths are probed first, and any path
+# whose response matches one of them is treated as non-existent.
+_CALIBRATION_PATHS = (
+    "/nexthawk-calibration-7f3a1c9e",
+    "/nexthawk-calibration-2b8d4f11.html",
 )
 
 
@@ -126,9 +136,75 @@ def _looks_like_artifact(body: str, spec: PathSpec) -> bool:
     return False
 
 
-def classify(record: ResponseRecord, spec: PathSpec) -> Finding | None:
+def _body_signature(record: ResponseRecord) -> str:
+    """Fingerprint a response so a catch-all document can be recognised.
+
+    Length alone is fragile because a per-request nonce changes it, so the
+    digest covers the normalised text with a few volatile tokens removed.
+    """
+    body = record.text or ""
+    if not body:
+        return f"empty:{record.status}"
+    normalised = re.sub(r"\s+", " ", body).strip()
+    # Strip values that change per request but not per route.
+    normalised = re.sub(r'"(buildId|nonce|requestId)"\s*:\s*"[^"]*"', r'"\1":""', normalised)
+    digest = hashlib.sha256(normalised[:40_000].encode("utf-8", "replace")).hexdigest()
+    return f"{record.status}:{len(body)}:{digest[:16]}"
+
+
+@dataclass
+class Calibration:
+    """What the target returns for a path that certainly does not exist."""
+
+    signatures: set[str]
+    statuses: set[int]
+    catch_all: bool = False
+    note: str = ""
+
+    def is_missing(self, record: ResponseRecord) -> bool:
+        """True when a 2xx answers with the same document as a missing path."""
+        if record.status is None:
+            return True
+        if record.status in self.statuses:
+            return True
+        if self.catch_all and _body_signature(record) in self.signatures:
+            return True
+        return False
+
+
+def calibrate(client: HttpClient) -> Calibration:
+    """Probe two impossible paths and record how the target answers them."""
+    records = [client.get(path) for path in _CALIBRATION_PATHS]
+    usable = [item for item in records if item.status is not None]
+    if not usable:
+        return Calibration(signatures=set(), statuses=set(), note="calibration failed")
+    signatures = {_body_signature(item) for item in usable}
+    statuses = {item.status for item in usable if item.status is not None}
+    # A catch-all is present when the target answers a nonsense path with a
+    # successful status, or with a full HTML page on a 4xx.
+    catch_all = any(
+        (item.status is not None and item.status < 400)
+        or (item.status is not None and item.status >= 400 and len(item.text) > 2000)
+        for item in usable
+    )
+    note = (
+        f"missing paths answer with HTTP {sorted(statuses)}"
+        + (", catch-all page detected" if catch_all else "")
+    )
+    return Calibration(signatures=signatures, statuses=statuses, catch_all=catch_all, note=note)
+
+
+def classify(
+    record: ResponseRecord,
+    spec: PathSpec,
+    calibration: Calibration | None = None,
+) -> Finding | None:
     """Turn a probe into a finding, suppressing generic 404s."""
     if record.error or record.status is None:
+        return None
+    # The target answers this path exactly like a path that cannot exist, so the
+    # document is a catch-all or a client-rendered 404, not an exposed file.
+    if calibration is not None and calibration.catch_all and calibration.is_missing(record):
         return None
     if record.status in {404, 410}:
         return None
@@ -147,6 +223,13 @@ def classify(record: ResponseRecord, spec: PathSpec) -> Finding | None:
 
     body = record.text or ""
     lowered = body.lower()
+    # A full HTML document where a build artifact was expected is the application
+    # page, not the artifact. Real artifacts never start with a doctype.
+    expected_file = spec.path.endswith(
+        (".map", ".json", ".js", ".mjs", ".d.ts", ".env", ".BUILD_ID")
+    ) or spec.path in {"/.next/BUILD_ID", "/next-env.d.ts"}
+    if expected_file and lowered.lstrip().startswith(("<!doctype html", "<html")):
+        return None
     # A short error payload ("Bad request", "INVALID_IMAGE_OPTIMIZE_REQUEST") is
     # a rejection, not exposure, regardless of the configured severity.
     if record.status >= 400 and len(body.strip()) < 120 and not _looks_like_artifact(body, spec):
@@ -232,13 +315,23 @@ class PathScanner:
     ) -> list[Finding]:
         findings: list[Finding] = []
         specs = load_paths()
+        calibration = calibrate(self.client)
+        if self.client.logger:
+            self.client.logger.debug("path calibration: %s", calibration.note)
         for spec in specs:
             if spec.router and router and spec.router != router:
                 continue
             if spec.intrusive and self.client.policy and not self.client.policy.allow_intrusive:
                 continue
             record = self.client.request(spec.method, spec.path)
-            finding = classify(record, spec)
+            # An empty OPTIONS/HEAD answer with the same status the server gives
+            # an impossible path is generic behaviour, not an existing endpoint.
+            if spec.method in {"OPTIONS", "HEAD"} and not (record.text or "").strip():
+                if calibration.catch_all or record.status in calibration.statuses:
+                    continue
+                if record.status in {204, 200}:
+                    continue
+            finding = classify(record, spec, calibration)
             if finding:
                 findings.append(finding)
         data_paths = build_data_paths(build_id, routes) if router in {None, "pages"} else []
@@ -249,7 +342,7 @@ class PathScanner:
                 severity=Severity.LOW,
                 description="Pages Router data endpoint exposing the route payload as JSON.",
             )
-            finding = classify(self.client.get(path), spec)
+            finding = classify(self.client.get(path), spec, calibration)
             if finding:
                 findings.append(finding)
         return findings

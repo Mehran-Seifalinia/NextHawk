@@ -51,6 +51,7 @@ so it asks the questions that actually change a verdict:
 | **Best practices** | Next.js production guidance: `poweredByHeader`, `productionBrowserSourceMaps`, HSTS, `Cache-Control`, nonce-based CSP, route-level authorization |
 | **Reporting** | JSON, Markdown and SARIF with evidence, remediation, references and copy-paste POC commands — whether the target is vulnerable or not |
 | **Distribution** | A single `nexthawk.py` with the database embedded, plus an optional installable package |
+| **Noise control** | Two impossible paths are probed first, so a catch-all that answers every unknown path with the landing page cannot produce findings |
 
 ---
 
@@ -133,29 +134,32 @@ nexthawk scan https://example.com --dry-run
 ## What the output looks like
 
 ```text
-target      : https://nextjs.org
-next.js     : yes
-version     : unknown (tentative)
-router      : app
-requests    : 50
-findings    : info=3, low=1
-cve verdict : 0 vulnerable, 0 reported
+[*] scanning https://example.com
+[#####################-] 6/6 evaluating advisories and CVE probes   54 req    21.6s
+[*] finished in 21.6s
 ```
 
 ```text
-                                    findings
-┌──────────┬────────────────┬───────────────────────────────────────┬─────────┐
-│ severity │ category       │ id                                    │ verdict │
-├──────────┼────────────────┼───────────────────────────────────────┼─────────┤
-│ low      │ ssrf           │ Image optimiser is reachable and      │ -       │
-│          │                │ fetches server-side                   │         │
-│ info     │ cve            │ Next.js version could not be          │ -       │
-│          │                │ determined, CVE evaluation skipped    │         │
-│ info     │ misconfig      │ Missing Permissions-Policy            │ -       │
-└──────────┴────────────────┴───────────────────────────────────────┴─────────┘
-summary     : info=3, low=1
-no confirmed CVE on this target
+target      : https://example.com
+next.js     : yes
+version     : unknown (tentative)
+router      : app
+build id    : n/a
+requests    : 54
++----------+-----------+-----------------------------------------------------------------+------------+
+| severity | category  | what was found                                                  | confidence |
++----------+-----------+-----------------------------------------------------------------+------------+
+| info     | cve       | Next.js version could not be determined, CVE evaluation skipped | confirmed  |
+| info     | misconfig | Missing Permissions-Policy                                      | confirmed  |
++----------+-----------+-----------------------------------------------------------------+------------+
+summary     : info=2
+CVE         : not evaluated, the Next.js version is unknown
+              why: no version string in the markup, no known chunk hash,
+              and no x-powered-by version. Re-run with --version-override.
 ```
+
+The progress line is rewritten in place on a terminal and printed once per phase when the
+output is redirected. `--quiet` removes it entirely.
 
 Every finding answers four questions:
 

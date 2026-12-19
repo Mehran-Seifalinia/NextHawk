@@ -40,6 +40,7 @@ class ScanOptions:
     db_path: Path | None = None
     version_override: str | None = None
     logger: Any = None
+    progress: Any = None
 
 
 def _poc_for(finding: Finding, base_url: str) -> list[str]:
@@ -155,6 +156,7 @@ class Scanner:
         base = options.target.rstrip("/")
         if not base.startswith(("http://", "https://")):
             base = f"https://{base}"
+        progress = options.progress
         client = self.client or HttpClient(
             base_url=base,
             scope=scope,
@@ -162,12 +164,17 @@ class Scanner:
             auth=options.auth,
             extra_headers=options.headers,
             logger=options.logger,
+            progress=progress,
         )
         self.client = client
         started = datetime.now(UTC)
         findings: list[Finding] = []
 
+        if progress is not None:
+            progress.start(base)
+        progress and progress.step("fingerprinting the deployment")
         fingerprint = Fingerprinter(client).scan(base)
+        progress and progress.done("fingerprint", 1 if fingerprint.is_nextjs else 0)
         if options.version_override:
             fingerprint.version = options.version_override
             fingerprint.version_confidence = (
@@ -184,17 +191,30 @@ class Scanner:
             )
 
         if "paths" in options.checks and fingerprint.is_nextjs:
+            progress and progress.step("probing Next.js paths")
             routes = discover_routes(client)
-            findings.extend(
-                PathScanner(client).scan(fingerprint.build_id, routes, fingerprint.router)
+            path_findings = PathScanner(client).scan(
+                fingerprint.build_id, routes, fingerprint.router
             )
+            findings.extend(path_findings)
+            progress and progress.done("paths", len(path_findings))
         if "misconfig" in options.checks:
-            findings.extend(MisconfigScanner(client).scan())
+            progress and progress.step("checking headers, cookies and CORS")
+            misconfig_findings = MisconfigScanner(client).scan()
+            findings.extend(misconfig_findings)
+            progress and progress.done("misconfigurations", len(misconfig_findings))
         if "ssrf" in options.checks and fingerprint.is_nextjs:
-            findings.extend(SsrfScanner(client).scan())
+            progress and progress.step("checking SSRF surfaces")
+            ssrf_findings = SsrfScanner(client).scan()
+            findings.extend(ssrf_findings)
+            progress and progress.done("ssrf", len(ssrf_findings))
         if "best-practice" in options.checks and fingerprint.is_nextjs:
-            findings.extend(BestPracticeScanner(client).scan(fingerprint))
+            progress and progress.step("evaluating best practices")
+            practice_findings = BestPracticeScanner(client).scan(fingerprint)
+            findings.extend(practice_findings)
+            progress and progress.done("best practices", len(practice_findings))
         if "cve" in options.checks and fingerprint.is_nextjs:
+            progress and progress.step("evaluating advisories and CVE probes")
             database = AdvisoryDatabase.load(options.db_path)
             scanner = CveScanner(client=client, database=database)
             results = scanner.scan(parse_version(fingerprint.version), None)
@@ -205,6 +225,7 @@ class Scanner:
             confirmed_negative = [r for r in results if r.verdict is Verdict.NOT_VULNERABLE]
             if fingerprint.version is None:
                 findings.append(_undetermined_version_finding(database))
+            progress and progress.done("advisories", len(results))
             if options.logger:
                 options.logger.info(
                     "cve engine: %d advisory(s) evaluated, %d unaffected",

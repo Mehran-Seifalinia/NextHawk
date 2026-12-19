@@ -568,6 +568,7 @@ class HttpClient:
     auth: AuthConfig = field(default_factory=AuthConfig)
     extra_headers: dict[str, str] = field(default_factory=dict)
     logger: Any = None
+    progress: Any = None
     history: list[ResponseRecord] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -666,6 +667,8 @@ class HttpClient:
                 request_headers=send_headers,
             )
         self.history.append(record)
+        if self.progress is not None:
+            self.progress.advance()
         if self.logger:
             self.logger.debug(
                 "%s %s -> %s (%d ms)",
@@ -1291,9 +1294,147 @@ def annotate_version_confidence(fingerprint: Fingerprint, version: str | None) -
 
 
 # --------------------------------------------------------------------------
+# nexthawk/progress.py
+# --------------------------------------------------------------------------
+
+import sys
+import time
+from typing import Any
+
+_BAR_WIDTH = 22
+
+
+def supports_spinner(stream: Any = None) -> bool:
+    """True when the stream is a terminal that can take carriage returns."""
+    stream = stream or sys.stdout
+    return bool(getattr(stream, "isatty", lambda: False)())
+
+
+def format_elapsed(seconds: float) -> str:
+    if seconds < 1:
+        return f"{int(seconds * 1000)} ms"
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    minutes, remaining = divmod(int(seconds), 60)
+    return f"{minutes}m {remaining:02d}s"
+
+
+class Progress:
+    """Report the phase a scan is in, with a live line on a terminal.
+
+    The scanner calls :meth:`step` around every check module and :meth:`advance`
+    for each request, so the user sees movement even when one module is slow.
+    """
+
+    def __init__(self, total_steps: int = 5, stream: Any = None, enabled: bool = True) -> None:
+        self.stream = stream or sys.stdout
+        self.total_steps = max(total_steps, 1)
+        self.enabled = enabled
+        self.live = enabled and supports_spinner(self.stream)
+        self.step_index = 0
+        self.requests = 0
+        self.found = 0
+        self.started = time.monotonic()
+        self._last_render = 0.0
+        self._closed = False
+
+    # -- lifecycle ---------------------------------------------------------
+    def start(self, target: str) -> None:
+        if not self.enabled:
+            return
+        self.started = time.monotonic()
+        if self.live:
+            self._render("starting", target)
+        else:
+            self._write(f"[*] scanning {target}")
+
+    def close(self, summary: str = "") -> None:
+        if not self.enabled or self._closed:
+            return
+        self._closed = True
+        elapsed = time.monotonic() - self.started
+        if self.live:
+            self.stream.write("\r" + " " * 78 + "\r")
+            self.stream.flush()
+        if summary:
+            self._write(summary)
+        self._write(f"[*] finished in {format_elapsed(elapsed)}")
+
+    # -- reporting ---------------------------------------------------------
+    def step(self, title: str) -> None:
+        """Mark the start of one phase."""
+        if not self.enabled:
+            return
+        self.step_index = min(self.step_index + 1, self.total_steps)
+        if self.live:
+            self._render(title)
+        else:
+            self._write(f"[{self.step_index}/{self.total_steps}] {title}")
+
+    def done(self, title: str, found: int = 0) -> None:
+        """Mark a phase as finished and record how many findings it produced."""
+        self.found += found
+        if not self.enabled:
+            return
+        if self.live:
+            self._render(f"{title} done, {found} finding(s)")
+        else:
+            suffix = f": {found} finding(s)" if found else ": clean"
+            self._write(f"[{self.step_index}/{self.total_steps}] {title}{suffix}")
+
+    def advance(self, count: int = 1) -> None:
+        """Record sent requests; redraws the live line at most 20 times a second."""
+        self.requests += count
+        if not self.live or self._closed:
+            return
+        now = time.monotonic()
+        if now - self._last_render < 0.05:
+            return
+        self._render(self._current_title)
+
+    def note(self, message: str) -> None:
+        if not self.enabled:
+            return
+        if self.live:
+            self._render(message)
+        else:
+            self._write(f"    {message}")
+
+    # -- internals ---------------------------------------------------------
+    _current_title = "working"
+
+    def _render(self, title: str, target: str | None = None) -> None:
+        self._current_title = title
+        elapsed = time.monotonic() - self.started
+        filled = int(_BAR_WIDTH * self.step_index / self.total_steps)
+        bar = "#" * filled + "-" * (_BAR_WIDTH - filled)
+        text = (
+            f"[{bar}] {self.step_index}/{self.total_steps} "
+            f"{title[:34]:<34} {self.requests:>4} req  {format_elapsed(elapsed):>7}"
+        )
+        if target:
+            text = text[:78]
+        self.stream.write("\r" + text[:78].ljust(78))
+        self.stream.flush()
+        self._last_render = time.monotonic()
+
+    def _write(self, line: str) -> None:
+        self.stream.write(line + "\n")
+        self.stream.flush()
+
+
+class NullProgress(Progress):
+    """Progress that reports nothing, used when the caller does not want it."""
+
+    def __init__(self) -> None:
+        super().__init__(enabled=False)
+
+
+# --------------------------------------------------------------------------
 # nexthawk/checks/paths.py
 # --------------------------------------------------------------------------
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -1311,6 +1452,15 @@ _ENV_RE = re.compile(r"^[A-Z0-9_]{3,}=(.+)$", re.MULTILINE)
 _SECRET_HINTS = re.compile(
     r"(STRIPE|DATABASE_URL|SECRET|PRIVATE_KEY|API_KEY|ACCESS_TOKEN|AUTH_SECRET|SMTP|MONGO)",
     re.IGNORECASE,
+)
+
+# A site that answers every unknown path with the same document (a catch-all or
+# a client-rendered 404 served with 200) would otherwise produce a finding for
+# every path in the list. Two impossible paths are probed first, and any path
+# whose response matches one of them is treated as non-existent.
+_CALIBRATION_PATHS = (
+    "/nexthawk-calibration-7f3a1c9e",
+    "/nexthawk-calibration-2b8d4f11.html",
 )
 
 
@@ -1415,9 +1565,75 @@ def _looks_like_artifact(body: str, spec: PathSpec) -> bool:
     return False
 
 
-def classify(record: ResponseRecord, spec: PathSpec) -> Finding | None:
+def _body_signature(record: ResponseRecord) -> str:
+    """Fingerprint a response so a catch-all document can be recognised.
+
+    Length alone is fragile because a per-request nonce changes it, so the
+    digest covers the normalised text with a few volatile tokens removed.
+    """
+    body = record.text or ""
+    if not body:
+        return f"empty:{record.status}"
+    normalised = re.sub(r"\s+", " ", body).strip()
+    # Strip values that change per request but not per route.
+    normalised = re.sub(r'"(buildId|nonce|requestId)"\s*:\s*"[^"]*"', r'"\1":""', normalised)
+    digest = hashlib.sha256(normalised[:40_000].encode("utf-8", "replace")).hexdigest()
+    return f"{record.status}:{len(body)}:{digest[:16]}"
+
+
+@dataclass
+class Calibration:
+    """What the target returns for a path that certainly does not exist."""
+
+    signatures: set[str]
+    statuses: set[int]
+    catch_all: bool = False
+    note: str = ""
+
+    def is_missing(self, record: ResponseRecord) -> bool:
+        """True when a 2xx answers with the same document as a missing path."""
+        if record.status is None:
+            return True
+        if record.status in self.statuses:
+            return True
+        if self.catch_all and _body_signature(record) in self.signatures:
+            return True
+        return False
+
+
+def calibrate(client: HttpClient) -> Calibration:
+    """Probe two impossible paths and record how the target answers them."""
+    records = [client.get(path) for path in _CALIBRATION_PATHS]
+    usable = [item for item in records if item.status is not None]
+    if not usable:
+        return Calibration(signatures=set(), statuses=set(), note="calibration failed")
+    signatures = {_body_signature(item) for item in usable}
+    statuses = {item.status for item in usable if item.status is not None}
+    # A catch-all is present when the target answers a nonsense path with a
+    # successful status, or with a full HTML page on a 4xx.
+    catch_all = any(
+        (item.status is not None and item.status < 400)
+        or (item.status is not None and item.status >= 400 and len(item.text) > 2000)
+        for item in usable
+    )
+    note = (
+        f"missing paths answer with HTTP {sorted(statuses)}"
+        + (", catch-all page detected" if catch_all else "")
+    )
+    return Calibration(signatures=signatures, statuses=statuses, catch_all=catch_all, note=note)
+
+
+def classify(
+    record: ResponseRecord,
+    spec: PathSpec,
+    calibration: Calibration | None = None,
+) -> Finding | None:
     """Turn a probe into a finding, suppressing generic 404s."""
     if record.error or record.status is None:
+        return None
+    # The target answers this path exactly like a path that cannot exist, so the
+    # document is a catch-all or a client-rendered 404, not an exposed file.
+    if calibration is not None and calibration.catch_all and calibration.is_missing(record):
         return None
     if record.status in {404, 410}:
         return None
@@ -1436,6 +1652,13 @@ def classify(record: ResponseRecord, spec: PathSpec) -> Finding | None:
 
     body = record.text or ""
     lowered = body.lower()
+    # A full HTML document where a build artifact was expected is the application
+    # page, not the artifact. Real artifacts never start with a doctype.
+    expected_file = spec.path.endswith(
+        (".map", ".json", ".js", ".mjs", ".d.ts", ".env", ".BUILD_ID")
+    ) or spec.path in {"/.next/BUILD_ID", "/next-env.d.ts"}
+    if expected_file and lowered.lstrip().startswith(("<!doctype html", "<html")):
+        return None
     # A short error payload ("Bad request", "INVALID_IMAGE_OPTIMIZE_REQUEST") is
     # a rejection, not exposure, regardless of the configured severity.
     if record.status >= 400 and len(body.strip()) < 120 and not _looks_like_artifact(body, spec):
@@ -1521,13 +1744,23 @@ class PathScanner:
     ) -> list[Finding]:
         findings: list[Finding] = []
         specs = load_paths()
+        calibration = calibrate(self.client)
+        if self.client.logger:
+            self.client.logger.debug("path calibration: %s", calibration.note)
         for spec in specs:
             if spec.router and router and spec.router != router:
                 continue
             if spec.intrusive and self.client.policy and not self.client.policy.allow_intrusive:
                 continue
             record = self.client.request(spec.method, spec.path)
-            finding = classify(record, spec)
+            # An empty OPTIONS/HEAD answer with the same status the server gives
+            # an impossible path is generic behaviour, not an existing endpoint.
+            if spec.method in {"OPTIONS", "HEAD"} and not (record.text or "").strip():
+                if calibration.catch_all or record.status in calibration.statuses:
+                    continue
+                if record.status in {204, 200}:
+                    continue
+            finding = classify(record, spec, calibration)
             if finding:
                 findings.append(finding)
         data_paths = build_data_paths(build_id, routes) if router in {None, "pages"} else []
@@ -1538,7 +1771,7 @@ class PathScanner:
                 severity=Severity.LOW,
                 description="Pages Router data endpoint exposing the route payload as JSON.",
             )
-            finding = classify(self.client.get(path), spec)
+            finding = classify(self.client.get(path), spec, calibration)
             if finding:
                 findings.append(finding)
         return findings
@@ -2840,6 +3073,7 @@ def render_sarif(report: Report, path: Path) -> Path:
 # --------------------------------------------------------------------------
 
 import os
+import re
 import sys
 from typing import TYPE_CHECKING
 
@@ -2855,13 +3089,47 @@ _COLORS = {
 
 
 def supports_color(stream=None) -> bool:
-    """True when the stream is a terminal and colours are not disabled."""
+    """True when the stream can render ANSI escapes.
+
+    Windows terminals are inconsistent: ``cmd`` needs virtual terminal processing
+    enabled, and older builds print the escape bytes literally. When the platform
+    is Windows and that mode cannot be enabled, colour is turned off so the user
+    never sees ``<-[[1;31m`` in the output.
+    """
     stream = stream or sys.stdout
     if os.environ.get("NO_COLOR"):
         return False
     if os.environ.get("FORCE_COLOR"):
         return True
-    return bool(getattr(stream, "isatty", lambda: False)())
+    if not bool(getattr(stream, "isatty", lambda: False)()):
+        return False
+    if os.name != "nt":
+        return True
+    return _enable_windows_ansi(stream)
+
+
+def _enable_windows_ansi(stream) -> bool:
+    """Turn on virtual terminal processing, or report that colour is unsafe."""
+    if os.environ.get("WT_SESSION") or os.environ.get("TERM_PROGRAM"):
+        # Windows Terminal and VS Code already render ANSI sequences.
+        return True
+    if os.environ.get("TERM") in {"xterm", "xterm-256color"}:
+        return True
+    try:
+        import ctypes
+
+        handle = ctypes.windll.kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+        mode = ctypes.c_ulong()
+        if not ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        enable_vt = 0x0004
+        if mode.value & enable_vt:
+            return True
+        return bool(
+            ctypes.windll.kernel32.SetConsoleMode(handle, mode.value | enable_vt)
+        )
+    except (AttributeError, OSError, ValueError):
+        return False
 
 
 def _paint(text: str, color: str, enabled: bool) -> str:
@@ -2887,43 +3155,92 @@ def _print_table(report: Report, color: bool, limit: int) -> None:
         print(_paint("no finding matched the enabled checks", "\033[32m", color))
         return
 
-    rows = []
+    headers = ("severity", "category", "what was found", "confidence")
+    rows: list[tuple[str, ...]] = []
     for finding in findings[:limit]:
-        verdict = finding.verdict.value if finding.verdict else "-"
         rows.append(
             (
                 finding.severity.value,
                 finding.category.value,
-                finding.id,
-                verdict,
-                _COLORS.get(finding.severity, ""),
+                _describe(finding),
+                finding.confidence.value,
             )
         )
     widths = [
-        max(len("severity"), *(len(row[0]) for row in rows)),
-        max(len("category"), *(len(row[1]) for row in rows)),
-        max(len("id"), *(len(row[2]) for row in rows)),
-        max(len("verdict"), *(len(row[3]) for row in rows)),
+        max(len(headers[index]), *(len(row[index]) for row in rows))
+        for index in range(len(headers))
     ]
     line = "+" + "+".join("-" * (width + 2) for width in widths) + "+"
 
-    def format_row(values: tuple[str, str, str, str], paint: str = "") -> str:
+    def emit(values: tuple[str, ...], paint: str = "") -> None:
         cells = [
-            f" {value.ljust(width)} " for value, width in zip(values[:4], widths, strict=False)
+            f" {value.ljust(width)} " for value, width in zip(values, widths, strict=False)
         ]
-        joined = "|".join(cells)
-        if paint and color:
-            return f"|{paint}{joined}{_RESET}|"
-        return f"|{joined}|"
+        body = "|".join(cells)
+        print(f"|{_paint(body, paint, color)}|" if paint else f"|{body}|")
 
     print(line)
-    print(format_row(("severity", "category", "id", "verdict")))
+    emit(headers)
     print(line)
-    for row in rows:
-        print(format_row((row[0], row[1], row[2], row[3]), row[4]))
+    for finding, row in zip(findings[:limit], rows, strict=False):
+        # Paint only the severity cell so the rest of the line stays readable.
+        paint = _COLORS.get(finding.severity, "")
+        if paint and color:
+            stripped = f" {row[0].ljust(widths[0])} "
+            rest = "|".join(
+                f" {value.ljust(width)} "
+                for value, width in zip(row[1:], widths[1:], strict=False)
+            )
+            print(f"|{paint}{stripped}{_RESET}|{rest}|")
+        else:
+            emit(row)
     print(line)
     if len(findings) > limit:
         print(f"{len(findings) - limit} more finding(s) in the report")
+        print("run with --verbose-report to list every finding here")
+
+
+def _describe(finding) -> str:
+    """A short, concrete sentence about what the scanner observed."""
+    evidence = finding.evidence[0] if finding.evidence else None
+    observed = ""
+    if evidence is not None and evidence.response:
+        observed = " ".join(evidence.response.split())
+    if finding.verdict is not None:
+        head = f"{finding.cve_id or finding.id}: {finding.verdict.value}"
+        if finding.detected_version:
+            head += f" (detected {finding.detected_version})"
+        return head
+    title = finding.title
+    if finding.id.startswith("path:"):
+        path = finding.id.split(":", 1)[1]
+        status = _status_of(observed)
+        kind = _kind_of(observed)
+        parts = [f"{path} is reachable"]
+        if status:
+            parts.append(status)
+        if kind:
+            parts.append(kind)
+        return ", ".join(parts)
+    return title[:78]
+
+
+def _status_of(text: str) -> str:
+    match = re.search(r"HTTP (\d{3})", text)
+    return f"HTTP {match.group(1)}" if match else ""
+
+
+def _kind_of(text: str) -> str:
+    lowered = text.lower()
+    for needle, label in (
+        ("<!doctype html", "returns an HTML page"),
+        ('"dependencies"', "returns package metadata"),
+        ("application/json", "returns JSON"),
+        ("image/", "returns an image"),
+    ):
+        if needle in lowered:
+            return label
+    return ""
 
 
 def render_console(report: Report, *, plain: bool = False, limit: int = 25) -> None:
@@ -2935,11 +3252,57 @@ def render_console(report: Report, *, plain: bool = False, limit: int = 25) -> N
     counts = report.counts()
     summary = ", ".join(f"{key}={value}" for key, value in sorted(counts.items()))
     print(f"summary     : {summary or 'no findings'}")
-    vulnerable = report.vulnerable_cves()
+    for line in _cve_verdict(report, color):
+        print(line)
+    for line in _misconfig_note(report, color):
+        print(line)
+
+
+def _cve_verdict(report: Report, color: bool) -> list[str]:
+    """Explain the CVE result instead of only saying vulnerable or clean."""
+    cve_findings = [item for item in report.findings if item.category.value == "cve"]
+    vulnerable = [item for item in cve_findings if item.verdict is not None and item.verdict.value == "vulnerable"]
+    undetermined = [
+        item for item in cve_findings if item.id == "cve:version-undetermined"
+    ]
+    lines: list[str] = []
     if vulnerable:
-        print(_paint(f"{len(vulnerable)} confirmed CVE(s)", "\033[1;31m", color))
-    else:
-        print(_paint("no confirmed CVE on this target", "\033[32m", color))
+        lines.append(_paint(f"CVE         : {len(vulnerable)} confirmed", "\033[1;31m", color))
+        for item in vulnerable[:5]:
+            reason = (item.false_positive_notes or item.description or "").split(".")[0][:96]
+            lines.append(f"              {item.cve_id or item.id}: {reason}")
+        return lines
+    if undetermined:
+        lines.append(
+            _paint("CVE         : not evaluated, the Next.js version is unknown", "\033[33m", color)
+        )
+        lines.append(
+            "              why: no version string in the markup, no known chunk hash,"
+        )
+        lines.append(
+            "              and no x-powered-by version. Re-run with --version-override."
+        )
+        return lines
+    lines.append(_paint("CVE         : none of the bundled advisories matched", "\033[32m", color))
+    return lines
+
+
+def _misconfig_note(report: Report, color: bool) -> list[str]:
+    """State what a security header finding actually means, not just its name."""
+    misconfig = [item for item in report.findings if item.category.value == "misconfig"]
+    if not misconfig:
+        return []
+    lines = [f"misconfig   : {len(misconfig)} issue(s) detected"]
+    for item in misconfig[:4]:
+        observed = ""
+        if item.evidence and item.evidence[0].response:
+            observed = " ".join(item.evidence[0].response.split())[:60]
+        lines.append(f"              {item.title}")
+        if observed:
+            lines.append(f"                observed: {observed}")
+    if len(misconfig) > 4:
+        lines.append(f"              {len(misconfig) - 4} more in the report")
+    return lines
 
 
 # --------------------------------------------------------------------------
@@ -3109,6 +3472,7 @@ class ScanOptions:
     db_path: Path | None = None
     version_override: str | None = None
     logger: Any = None
+    progress: Any = None
 
 
 def _poc_for(finding: Finding, base_url: str) -> list[str]:
@@ -3224,6 +3588,7 @@ class Scanner:
         base = options.target.rstrip("/")
         if not base.startswith(("http://", "https://")):
             base = f"https://{base}"
+        progress = options.progress
         client = self.client or HttpClient(
             base_url=base,
             scope=scope,
@@ -3231,12 +3596,17 @@ class Scanner:
             auth=options.auth,
             extra_headers=options.headers,
             logger=options.logger,
+            progress=progress,
         )
         self.client = client
         started = datetime.now(UTC)
         findings: list[Finding] = []
 
+        if progress is not None:
+            progress.start(base)
+        progress and progress.step("fingerprinting the deployment")
         fingerprint = Fingerprinter(client).scan(base)
+        progress and progress.done("fingerprint", 1 if fingerprint.is_nextjs else 0)
         if options.version_override:
             fingerprint.version = options.version_override
             fingerprint.version_confidence = (
@@ -3253,17 +3623,30 @@ class Scanner:
             )
 
         if "paths" in options.checks and fingerprint.is_nextjs:
+            progress and progress.step("probing Next.js paths")
             routes = discover_routes(client)
-            findings.extend(
-                PathScanner(client).scan(fingerprint.build_id, routes, fingerprint.router)
+            path_findings = PathScanner(client).scan(
+                fingerprint.build_id, routes, fingerprint.router
             )
+            findings.extend(path_findings)
+            progress and progress.done("paths", len(path_findings))
         if "misconfig" in options.checks:
-            findings.extend(MisconfigScanner(client).scan())
+            progress and progress.step("checking headers, cookies and CORS")
+            misconfig_findings = MisconfigScanner(client).scan()
+            findings.extend(misconfig_findings)
+            progress and progress.done("misconfigurations", len(misconfig_findings))
         if "ssrf" in options.checks and fingerprint.is_nextjs:
-            findings.extend(SsrfScanner(client).scan())
+            progress and progress.step("checking SSRF surfaces")
+            ssrf_findings = SsrfScanner(client).scan()
+            findings.extend(ssrf_findings)
+            progress and progress.done("ssrf", len(ssrf_findings))
         if "best-practice" in options.checks and fingerprint.is_nextjs:
-            findings.extend(BestPracticeScanner(client).scan(fingerprint))
+            progress and progress.step("evaluating best practices")
+            practice_findings = BestPracticeScanner(client).scan(fingerprint)
+            findings.extend(practice_findings)
+            progress and progress.done("best practices", len(practice_findings))
         if "cve" in options.checks and fingerprint.is_nextjs:
+            progress and progress.step("evaluating advisories and CVE probes")
             database = AdvisoryDatabase.load(options.db_path)
             scanner = CveScanner(client=client, database=database)
             results = scanner.scan(parse_version(fingerprint.version), None)
@@ -3274,6 +3657,7 @@ class Scanner:
             confirmed_negative = [r for r in results if r.verdict is Verdict.NOT_VULNERABLE]
             if fingerprint.version is None:
                 findings.append(_undetermined_version_finding(database))
+            progress and progress.done("advisories", len(results))
             if options.logger:
                 options.logger.info(
                     "cve engine: %d advisory(s) evaluated, %d unaffected",
@@ -3381,6 +3765,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="comma separated report formats: json, md, sarif (default: json,md)",
     )
     scan.add_argument("--no-color", action="store_true", help="disable coloured terminal output")
+    scan.add_argument(
+        "--quiet",
+        action="store_true",
+        help="suppress the live progress line and print only the result",
+    )
     scan.add_argument("--version-override", dest="version_override", default=None,
                       help="force the Next.js version when fingerprinting is ambiguous")
     scan.add_argument("--db", dest="db_path", default=None, help="path to an advisory database file")
@@ -3464,6 +3853,12 @@ def _cmd_scan(args: argparse.Namespace, logger: logging.Logger) -> int:
         print(f"output   : {args.output}.{{{','.join(args.formats.split(','))}}}")
         return EXIT_OK
 
+
+    enabled_checks = sum(
+        1 for name in ("paths", "misconfig", "ssrf", "best-practice", "cve") if name in checks
+    )
+    progress = None if args.quiet else Progress(total_steps=enabled_checks + 1)
+
     options = ScanOptions(
         target=args.target,
         checks=checks,
@@ -3474,6 +3869,7 @@ def _cmd_scan(args: argparse.Namespace, logger: logging.Logger) -> int:
         db_path=Path(args.db_path) if args.db_path else None,
         version_override=args.version_override,
         logger=logger,
+        progress=progress,
     )
     try:
         report = Scanner(options).run()
@@ -3483,6 +3879,9 @@ def _cmd_scan(args: argparse.Namespace, logger: logging.Logger) -> int:
     except KeyboardInterrupt:
         print("interrupted", file=sys.stderr)
         return EXIT_ERROR
+    finally:
+        if progress is not None:
+            progress.close()
 
     outputs = render(report, Path(args.output), [fmt.strip() for fmt in args.formats.split(",")])
 

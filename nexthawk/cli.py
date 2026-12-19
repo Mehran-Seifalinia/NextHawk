@@ -61,6 +61,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="comma separated report formats: json, md, sarif (default: json,md)",
     )
     scan.add_argument("--no-color", action="store_true", help="disable coloured terminal output")
+    scan.add_argument(
+        "--quiet",
+        action="store_true",
+        help="suppress the live progress line and print only the result",
+    )
     scan.add_argument("--version-override", dest="version_override", default=None,
                       help="force the Next.js version when fingerprinting is ambiguous")
     scan.add_argument("--db", dest="db_path", default=None, help="path to an advisory database file")
@@ -144,6 +149,13 @@ def _cmd_scan(args: argparse.Namespace, logger: logging.Logger) -> int:
         print(f"output   : {args.output}.{{{','.join(args.formats.split(','))}}}")
         return EXIT_OK
 
+    from nexthawk.progress import Progress
+
+    enabled_checks = sum(
+        1 for name in ("paths", "misconfig", "ssrf", "best-practice", "cve") if name in checks
+    )
+    progress = None if args.quiet else Progress(total_steps=enabled_checks + 1)
+
     options = ScanOptions(
         target=args.target,
         checks=checks,
@@ -154,6 +166,7 @@ def _cmd_scan(args: argparse.Namespace, logger: logging.Logger) -> int:
         db_path=Path(args.db_path) if args.db_path else None,
         version_override=args.version_override,
         logger=logger,
+        progress=progress,
     )
     try:
         report = Scanner(options).run()
@@ -163,6 +176,9 @@ def _cmd_scan(args: argparse.Namespace, logger: logging.Logger) -> int:
     except KeyboardInterrupt:
         print("interrupted", file=sys.stderr)
         return EXIT_ERROR
+    finally:
+        if progress is not None:
+            progress.close()
 
     outputs = render(report, Path(args.output), [fmt.strip() for fmt in args.formats.split(",")])
     from nexthawk.console import render_console

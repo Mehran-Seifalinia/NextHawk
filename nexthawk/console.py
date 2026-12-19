@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from typing import TYPE_CHECKING
 
@@ -22,13 +23,47 @@ _COLORS = {
 
 
 def supports_color(stream=None) -> bool:
-    """True when the stream is a terminal and colours are not disabled."""
+    """True when the stream can render ANSI escapes.
+
+    Windows terminals are inconsistent: ``cmd`` needs virtual terminal processing
+    enabled, and older builds print the escape bytes literally. When the platform
+    is Windows and that mode cannot be enabled, colour is turned off so the user
+    never sees ``<-[[1;31m`` in the output.
+    """
     stream = stream or sys.stdout
     if os.environ.get("NO_COLOR"):
         return False
     if os.environ.get("FORCE_COLOR"):
         return True
-    return bool(getattr(stream, "isatty", lambda: False)())
+    if not bool(getattr(stream, "isatty", lambda: False)()):
+        return False
+    if os.name != "nt":
+        return True
+    return _enable_windows_ansi(stream)
+
+
+def _enable_windows_ansi(stream) -> bool:
+    """Turn on virtual terminal processing, or report that colour is unsafe."""
+    if os.environ.get("WT_SESSION") or os.environ.get("TERM_PROGRAM"):
+        # Windows Terminal and VS Code already render ANSI sequences.
+        return True
+    if os.environ.get("TERM") in {"xterm", "xterm-256color"}:
+        return True
+    try:
+        import ctypes
+
+        handle = ctypes.windll.kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+        mode = ctypes.c_ulong()
+        if not ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        enable_vt = 0x0004
+        if mode.value & enable_vt:
+            return True
+        return bool(
+            ctypes.windll.kernel32.SetConsoleMode(handle, mode.value | enable_vt)
+        )
+    except (AttributeError, OSError, ValueError):
+        return False
 
 
 def _paint(text: str, color: str, enabled: bool) -> str:
@@ -54,43 +89,92 @@ def _print_table(report: Report, color: bool, limit: int) -> None:
         print(_paint("no finding matched the enabled checks", "\033[32m", color))
         return
 
-    rows = []
+    headers = ("severity", "category", "what was found", "confidence")
+    rows: list[tuple[str, ...]] = []
     for finding in findings[:limit]:
-        verdict = finding.verdict.value if finding.verdict else "-"
         rows.append(
             (
                 finding.severity.value,
                 finding.category.value,
-                finding.id,
-                verdict,
-                _COLORS.get(finding.severity, ""),
+                _describe(finding),
+                finding.confidence.value,
             )
         )
     widths = [
-        max(len("severity"), *(len(row[0]) for row in rows)),
-        max(len("category"), *(len(row[1]) for row in rows)),
-        max(len("id"), *(len(row[2]) for row in rows)),
-        max(len("verdict"), *(len(row[3]) for row in rows)),
+        max(len(headers[index]), *(len(row[index]) for row in rows))
+        for index in range(len(headers))
     ]
     line = "+" + "+".join("-" * (width + 2) for width in widths) + "+"
 
-    def format_row(values: tuple[str, str, str, str], paint: str = "") -> str:
+    def emit(values: tuple[str, ...], paint: str = "") -> None:
         cells = [
-            f" {value.ljust(width)} " for value, width in zip(values[:4], widths, strict=False)
+            f" {value.ljust(width)} " for value, width in zip(values, widths, strict=False)
         ]
-        joined = "|".join(cells)
-        if paint and color:
-            return f"|{paint}{joined}{_RESET}|"
-        return f"|{joined}|"
+        body = "|".join(cells)
+        print(f"|{_paint(body, paint, color)}|" if paint else f"|{body}|")
 
     print(line)
-    print(format_row(("severity", "category", "id", "verdict")))
+    emit(headers)
     print(line)
-    for row in rows:
-        print(format_row((row[0], row[1], row[2], row[3]), row[4]))
+    for finding, row in zip(findings[:limit], rows, strict=False):
+        # Paint only the severity cell so the rest of the line stays readable.
+        paint = _COLORS.get(finding.severity, "")
+        if paint and color:
+            stripped = f" {row[0].ljust(widths[0])} "
+            rest = "|".join(
+                f" {value.ljust(width)} "
+                for value, width in zip(row[1:], widths[1:], strict=False)
+            )
+            print(f"|{paint}{stripped}{_RESET}|{rest}|")
+        else:
+            emit(row)
     print(line)
     if len(findings) > limit:
         print(f"{len(findings) - limit} more finding(s) in the report")
+        print("run with --verbose-report to list every finding here")
+
+
+def _describe(finding) -> str:
+    """A short, concrete sentence about what the scanner observed."""
+    evidence = finding.evidence[0] if finding.evidence else None
+    observed = ""
+    if evidence is not None and evidence.response:
+        observed = " ".join(evidence.response.split())
+    if finding.verdict is not None:
+        head = f"{finding.cve_id or finding.id}: {finding.verdict.value}"
+        if finding.detected_version:
+            head += f" (detected {finding.detected_version})"
+        return head
+    title = finding.title
+    if finding.id.startswith("path:"):
+        path = finding.id.split(":", 1)[1]
+        status = _status_of(observed)
+        kind = _kind_of(observed)
+        parts = [f"{path} is reachable"]
+        if status:
+            parts.append(status)
+        if kind:
+            parts.append(kind)
+        return ", ".join(parts)
+    return title[:78]
+
+
+def _status_of(text: str) -> str:
+    match = re.search(r"HTTP (\d{3})", text)
+    return f"HTTP {match.group(1)}" if match else ""
+
+
+def _kind_of(text: str) -> str:
+    lowered = text.lower()
+    for needle, label in (
+        ("<!doctype html", "returns an HTML page"),
+        ('"dependencies"', "returns package metadata"),
+        ("application/json", "returns JSON"),
+        ("image/", "returns an image"),
+    ):
+        if needle in lowered:
+            return label
+    return ""
 
 
 def render_console(report: Report, *, plain: bool = False, limit: int = 25) -> None:
@@ -102,8 +186,54 @@ def render_console(report: Report, *, plain: bool = False, limit: int = 25) -> N
     counts = report.counts()
     summary = ", ".join(f"{key}={value}" for key, value in sorted(counts.items()))
     print(f"summary     : {summary or 'no findings'}")
-    vulnerable = report.vulnerable_cves()
+    for line in _cve_verdict(report, color):
+        print(line)
+    for line in _misconfig_note(report, color):
+        print(line)
+
+
+def _cve_verdict(report: Report, color: bool) -> list[str]:
+    """Explain the CVE result instead of only saying vulnerable or clean."""
+    cve_findings = [item for item in report.findings if item.category.value == "cve"]
+    vulnerable = [item for item in cve_findings if item.verdict is not None and item.verdict.value == "vulnerable"]
+    undetermined = [
+        item for item in cve_findings if item.id == "cve:version-undetermined"
+    ]
+    lines: list[str] = []
     if vulnerable:
-        print(_paint(f"{len(vulnerable)} confirmed CVE(s)", "\033[1;31m", color))
-    else:
-        print(_paint("no confirmed CVE on this target", "\033[32m", color))
+        lines.append(_paint(f"CVE         : {len(vulnerable)} confirmed", "\033[1;31m", color))
+        for item in vulnerable[:5]:
+            reason = (item.false_positive_notes or item.description or "").split(".")[0][:96]
+            lines.append(f"              {item.cve_id or item.id}: {reason}")
+        return lines
+    if undetermined:
+        lines.append(
+            _paint("CVE         : not evaluated, the Next.js version is unknown", "\033[33m", color)
+        )
+        lines.append(
+            "              why: no version string in the markup, no known chunk hash,"
+        )
+        lines.append(
+            "              and no x-powered-by version. Re-run with --version-override."
+        )
+        return lines
+    lines.append(_paint("CVE         : none of the bundled advisories matched", "\033[32m", color))
+    return lines
+
+
+def _misconfig_note(report: Report, color: bool) -> list[str]:
+    """State what a security header finding actually means, not just its name."""
+    misconfig = [item for item in report.findings if item.category.value == "misconfig"]
+    if not misconfig:
+        return []
+    lines = [f"misconfig   : {len(misconfig)} issue(s) detected"]
+    for item in misconfig[:4]:
+        observed = ""
+        if item.evidence and item.evidence[0].response:
+            observed = " ".join(item.evidence[0].response.split())[:60]
+        lines.append(f"              {item.title}")
+        if observed:
+            lines.append(f"                observed: {observed}")
+    if len(misconfig) > 4:
+        lines.append(f"              {len(misconfig) - 4} more in the report")
+    return lines

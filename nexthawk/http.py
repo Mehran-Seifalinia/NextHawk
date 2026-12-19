@@ -106,6 +106,7 @@ class HttpClient:
     auth: AuthConfig = field(default_factory=AuthConfig)
     extra_headers: dict[str, str] = field(default_factory=dict)
     logger: Any = None
+    progress: Any = None
     history: list[ResponseRecord] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -204,6 +205,8 @@ class HttpClient:
                 request_headers=send_headers,
             )
         self.history.append(record)
+        if self.progress is not None:
+            self.progress.advance()
         if self.logger:
             self.logger.debug(
                 "%s %s -> %s (%d ms)",

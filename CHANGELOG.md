@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A target that answers every unknown path with the application page no longer produces a
+  finding for every path in the list. Two impossible paths are probed first, and a path whose
+  response matches that catch-all document is treated as missing. This removed
+  `path:/.next/BUILD_ID` and `path:/next-env.d.ts` on a real target that returned its landing
+  page with HTTP 200 for both.
+- An empty `OPTIONS` answer is no longer reported as an existing endpoint. A server that
+  replies `204` to `OPTIONS` for any path used to produce `path:/api/graphql` on a site with
+  no GraphQL route.
+- An HTML document is rejected when a build artifact was expected, so a catch-all cannot
+  impersonate `.next/BUILD_ID`, `.env`, `next-env.d.ts` or a source map.
+- ANSI colour is disabled when a Windows console cannot enable virtual terminal processing,
+  which removes the literal `<-[[1;31m` sequences from `cmd` output.
+
+### Added
+
+- A live progress line, `Progress` in `nexthawk/progress.py`, showing the phase, a bar, the
+  request count and the elapsed time. On a non-interactive stream it prints one line per
+  phase, so CI logs stay readable. `--quiet` turns it off.
+- A `what was found` column in the summary table with the observed status and the kind of
+  document returned, and an explicit CVE verdict that states why the engine did or did not
+  evaluate the target.
+- `tests/test_false_positives.py`, five regression tests for the catch-all and empty
+  `OPTIONS` cases.
+
 ### Changed
 
 - The tool now has a single-file distribution, `nexthawk.py`, that runs with
