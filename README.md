@@ -59,6 +59,15 @@ report      : reports/nexthawk.json
 report      : reports/nexthawk.md
 ```
 
+Every finding answers four questions: what was observed, why it matters, how to fix it, and
+how to reproduce it. Findings are grouped by category, so a reviewer sees `cve`, `misconfig`,
+`ssrf`, `sensitive_path`, `info_disclosure` and `best_practice` separately instead of one
+undifferentiated list. The report is written whether or not the target is vulnerable:
+
+- when vulnerable, the evidence pair and a copy-paste `curl` reproduction are included;
+- when not vulnerable, the JSON report keeps the `not_vulnerable` and `inconclusive`
+  verdicts per advisory, so a clean result is reproducible rather than an absence of data.
+
 ## Authenticated scans
 
 NextHawk replays a session so that authenticated routes are scanned instead of skipped.
@@ -158,6 +167,13 @@ the tag `unreviewed` so that a human can add a real probe.
 - **Rate limiting**: `--rate` caps requests per second (default 5).
 - **Dry run**: `--dry-run` prints the plan without sending anything.
 - **Exit codes**: `0` clean, `1` findings at or above `--fail-on` (default `high`), `2` error.
+
+What NextHawk never does:
+
+- It does not brute force credentials, upload payloads, delete data or run an exploit chain.
+- It does not point the image optimiser or any redirect at a third-party host.
+- It does not write cookies or tokens into the report; only header names and cookie counts.
+- It does not scan a host outside `--scope`, even if a response links to one.
 
 ## Development
 
