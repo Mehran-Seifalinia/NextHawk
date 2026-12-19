@@ -6,8 +6,8 @@ report can score the deployment without guesswork.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable
 
 from nexthawk.http import HttpClient
 from nexthawk.models import Category, Confidence, Evidence, Finding, Fingerprint, Severity
@@ -22,7 +22,7 @@ class Rule:
     severity: Severity
     recommendation: str
     rationale: str
-    evaluate: Callable[["RuleContext"], list[Finding]] = field(repr=False, default=None)  # type: ignore[assignment]
+    evaluate: Callable[[RuleContext], list[Finding]] = field(repr=False, default=None)  # type: ignore[assignment]
 
 
 @dataclass

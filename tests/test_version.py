@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from nexthawk.cve import AdvisoryError, VersionRange, parse_ranges
-from nexthawk.version import Version, parse_version
+from nexthawk.version import parse_version
 
 
 @pytest.mark.parametrize(

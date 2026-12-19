@@ -55,9 +55,31 @@ cve verdict : 0 vulnerable, 1 reported
 The site does not expose a version, so the CVE engine reports one explicit
 `cve:version-undetermined` finding instead of listing 91 unverifiable advisories.
 
+The same scan used to report three false positives (`/.next/static/`, `/_next/static/media/`
+and `/_next/image` reached without parameters). All three answered with a `308` redirect or a
+short `400 INVALID_IMAGE_OPTIMIZE_REQUEST` body. The path classifier now rejects redirects,
+empty client errors and short rejection payloads unless the body still looks like leaked
+artifact content, which removed those findings.
+
+## Probe coverage
+
+| Probe | Advisories | Verified against |
+| --- | --- | --- |
+| `middleware_bypass` | CVE-2025-29927 | fake site in both configurations, plus the advisory text |
+| `host_header_ssrf` | CVE-2024-34351 | fake site, Server Action detection only |
+| `cache_header` | CVE-2024-46982 | fake site and `nextjs.org` (`x-nextjs-cache: HIT`) |
+| `image_optimizer` | CVE-2024-47831 | fake site and `nextjs.org` (`image/x-icon`) |
+| `error_page_xss` | CVE-2018-18282, CVE-2022-23646 | fake site with a reflecting and a safe error page |
+| `static_traversal` | CVE-2017-16877, CVE-2018-6184 | fake site with an escaping and a rejecting static namespace |
+
+Each probe is exercised by a pytest case in both directions, so a probe that always answers
+`vulnerable` or always answers `not_vulnerable` fails the build.
+
 ## Not yet automated
 
-- The fingerprint cannot read a version from a Turbopack-only App Router deployment; the
-  webpack chunk hash index is empty until hashes for released versions are collected.
+- The fingerprint cannot read a version from a Turbopack-only App Router deployment. The
+  `polyfills-<hash>` table holds three entries; the webpack chunk hash index is empty.
+- 83 of 91 advisories are version-only. Their `detection_idea` describes the manual
+  verification path, but nothing executes it automatically.
 - Detection ideas that require an authenticated session are described in the advisory
   metadata but only executed when credentials are supplied.

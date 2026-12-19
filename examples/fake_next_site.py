@@ -160,7 +160,7 @@ class _Handler(BaseHTTPRequestHandler):
                        {"Content-Type": "application/json"})
             return
         if config.reflected_error_page and "nexthawkxssprobe" in self.path:
-            self._send(404, f"<html><body>Not found: <img src=x></body></html>")
+            self._send(404, "<html><body>Not found: <img src=x></body></html>")
             return
         if "/_next/static/" in self.path and "package.json" in self.path:
             self._send(404, "not found")
@@ -182,7 +182,7 @@ class FakeNextSite:
         host, port = self._server.server_address[:2]
         return f"http://{host}:{port}"
 
-    def __enter__(self) -> "FakeNextSite":
+    def __enter__(self) -> FakeNextSite:
         self._thread.start()
         return self
 

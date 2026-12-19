@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 try:  # pragma: no cover - the fallback is exercised when rich is absent
     from rich.console import Console
     from rich.table import Table
@@ -30,7 +28,7 @@ _SEVERITY_STYLE = {
 }
 
 
-def _plain(report: "Report") -> None:
+def _plain(report: Report) -> None:
     fingerprint = report.fingerprint
     print(f"target      : {report.target}")
     print(f"next.js     : {'yes' if fingerprint.is_nextjs else 'no'}")
@@ -45,7 +43,7 @@ def _plain(report: "Report") -> None:
         print(f"  [{finding.severity.value:<8}] {finding.category.value:<16} {finding.title}")
 
 
-def render_console(report: "Report", *, plain: bool = False, limit: int = 25) -> None:
+def render_console(report: Report, *, plain: bool = False, limit: int = 25) -> None:
     """Print a summary table followed by the highest severity findings."""
     if plain or not _HAS_RICH:
         _plain(report)

@@ -52,7 +52,7 @@ class Scope:
         self.patterns = [normalize_host(pattern) for pattern in self.patterns]
 
     @classmethod
-    def from_target(cls, target: str, extra: list[str] | None = None) -> "Scope":
+    def from_target(cls, target: str, extra: list[str] | None = None) -> Scope:
         parsed = urlparse(target if "://" in target else f"https://{target}")
         if not parsed.hostname:
             raise ScopeError(f"cannot determine host from target: {target!r}")

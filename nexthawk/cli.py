@@ -9,13 +9,10 @@ from pathlib import Path
 
 from nexthawk import BANNER, __version__
 from nexthawk.auth import AuthConfig, AuthError
-from nexthawk.checks.cve_checks import CveScanner
-from nexthawk.cve import AdvisoryDatabase, ProbeOutcome
-from nexthawk.http import HttpClient
-from nexthawk.models import Confidence, Verdict
+from nexthawk.cve import AdvisoryDatabase
 from nexthawk.policy import PolicyError, SafetyPolicy, Scope, ScopeError
 from nexthawk.report import render
-from nexthawk.scanner import DEFAULT_CHECKS, ScanOptions, Scanner
+from nexthawk.scanner import DEFAULT_CHECKS, Scanner, ScanOptions
 from nexthawk.version import parse_version
 
 EXIT_OK = 0

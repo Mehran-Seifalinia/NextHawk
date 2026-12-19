@@ -34,7 +34,7 @@ class PathSpec:
     router: str | None = None
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> "PathSpec":
+    def from_dict(cls, raw: dict[str, Any]) -> PathSpec:
         return cls(
             path=str(raw["path"]),
             method=str(raw.get("method", "GET")).upper(),

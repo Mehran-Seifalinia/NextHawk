@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from nexthawk import __version__
-from nexthawk.models import Category, Confidence, Finding, Fingerprint, Severity, Verdict
+from nexthawk.models import Category, Finding, Fingerprint, Severity, Verdict
 
 _CATEGORY_TITLES = {
     Category.CVE: "CVE findings",
@@ -34,8 +34,8 @@ class Report:
     target: str
     fingerprint: Fingerprint
     findings: list[Finding]
-    started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
-    finished_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    finished_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     request_count: int = 0
     options: dict[str, Any] = field(default_factory=dict)
 
@@ -200,7 +200,6 @@ def render_markdown(report: Report, path: Path) -> Path:
         lines.extend([f"## {_CATEGORY_TITLES.get(category, category.value)}", ""])
         if category is Category.CVE:
             confirmed = [item for item in items if item.verdict is Verdict.VULNERABLE]
-            other = [item for item in items if item.verdict is not Verdict.VULNERABLE]
             lines.extend(_render_cve_table(confirmed or items))
             if confirmed:
                 lines.extend(

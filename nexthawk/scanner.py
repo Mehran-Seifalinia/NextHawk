@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -15,10 +15,10 @@ from nexthawk.checks import (
     PathScanner,
     SsrfScanner,
 )
+from nexthawk.checks.paths import discover_routes
 from nexthawk.cve import AdvisoryDatabase
 from nexthawk.fingerprint import Fingerprinter
 from nexthawk.http import HttpClient
-from nexthawk.checks.paths import discover_routes
 from nexthawk.models import Category, Confidence, Evidence, Finding, Fingerprint, Severity, Verdict
 from nexthawk.policy import SafetyPolicy, Scope
 from nexthawk.report import Report
@@ -46,7 +46,6 @@ def _poc_for(finding: Finding, base_url: str) -> list[str]:
     """Build copy-paste commands that reproduce the observation."""
     if finding.category is Category.CVE and finding.cve_id:
         lines = [f"# Reproduce {finding.cve_id} against {base_url}"]
-        header = finding.tags[0] if finding.tags else ""
         if "middleware" in " ".join(finding.tags):
             lines += [
                 f"curl -s -o /dev/null -w '%{{http_code}}\\n' {base_url}/admin",
@@ -57,7 +56,7 @@ def _poc_for(finding: Finding, base_url: str) -> list[str]:
             ]
         else:
             lines += [
-                f"npx --yes next@latest --version  # compare with the detected version",
+                "npx --yes next@latest --version  # compare with the detected version",
                 f"# advisory: {finding.references[0] if finding.references else 'see report'}",
             ]
         return lines
@@ -165,7 +164,7 @@ class Scanner:
             logger=options.logger,
         )
         self.client = client
-        started = datetime.now(timezone.utc)
+        started = datetime.now(UTC)
         findings: list[Finding] = []
 
         fingerprint = Fingerprinter(client).scan(base)
@@ -224,7 +223,7 @@ class Scanner:
             fingerprint=fingerprint,
             findings=findings,
             started_at=started,
-            finished_at=datetime.now(timezone.utc),
+            finished_at=datetime.now(UTC),
             request_count=len(client.history),
             options={
                 "checks": list(options.checks),

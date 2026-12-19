@@ -1,26 +1,57 @@
 # NextHawk
 
-A focused security scanner for **Next.js** applications. NextHawk fingerprints a live
-deployment, enumerates framework-specific paths, evaluates advisories (CVEs) with a
-three-state verdict, separates misconfigurations from SSRF and CVE results, and writes a
-report that can be handed to a reviewer as a proof of concept.
+**A focused security scanner for Next.js applications.**
 
-> Use NextHawk only against systems you own or have written permission to test.
+NextHawk fingerprints a live Next.js deployment, enumerates framework-specific paths,
+evaluates 91 bundled advisories with a three-state verdict, separates misconfigurations
+from SSRF and CVE results, and writes a report a reviewer can reproduce.
+
+![Python](https://img.shields.io/badge/python-3.11%2B-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
+![Tests](https://img.shields.io/badge/tests-56%20passing-brightgreen)
+![Advisories](https://img.shields.io/badge/advisories-91-red)
+
+> **Authorised testing only.** Run NextHawk against systems you own or have written
+> permission to test. The scanner is non-destructive by default and refuses to leave the
+> authorised scope.
+
+---
+
+## Table of contents
+
+- [Why a dedicated Next.js scanner](#why-a-dedicated-nextjs-scanner)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [What the output looks like](#what-the-output-looks-like)
+- [Checks](#checks)
+- [Fingerprinting](#fingerprinting)
+- [CVE engine](#cve-engine)
+- [Authenticated scans](#authenticated-scans)
+- [Reports](#reports)
+- [Safety model](#safety-model)
+- [How the data was verified](#how-the-data-was-verified)
+- [Development](#development)
+- [Adding a check](#adding-a-check)
+- [License](#license)
+
+---
 
 ## Why a dedicated Next.js scanner
 
-Generic scanners send a list of paths and stop. NextHawk understands how Next.js is built:
+Generic scanners send a list of paths and stop. NextHawk understands how Next.js is built,
+so it asks the questions that actually change a verdict:
 
 | Area | What NextHawk does |
 | --- | --- |
-| Fingerprinting | `__NEXT_DATA__`, flight-payload `buildId`, `x-nextjs-cache`, `x-nextjs-prerender`, `Vary` token set, `x-middleware-*`, RSC behaviour, App Router vs Pages Router, Turbopack detection, `polyfills-<hash>` version mapping |
-| Sensitive paths | `/_next/data/<buildId>`, `/_next/webpack-hmr`, `/_next/image`, `build-manifest.json`, `app-build-manifest.json`, `.next/`, `next.config.*`, `.env*`, NextAuth endpoints |
-| CVEs | Bundled advisory database with semver ranges and live, non-destructive probes; verdicts are `vulnerable`, `not_vulnerable` or `inconclusive` |
-| Misconfigurations | Security headers, cookie flags, CORS, verbose stack traces, exposed dev server, public source maps |
-| SSRF | Image optimiser reachability and Host-header based Server Action SSRF, reported in their own category |
-| Best practices | Next.js production guidance: `poweredByHeader`, `productionBrowserSourceMaps`, HSTS, `Cache-Control`, nonce-based CSP, route-level authorization |
-| Reporting | JSON, Markdown and SARIF with evidence, remediation, references and copy-paste POC commands, whether the target is vulnerable or not |
-| Terminal | Coloured summary table via `rich`, with a plain fallback for CI and `--no-color` |
+| **Fingerprinting** | `__NEXT_DATA__`, flight-payload `buildId`, `x-nextjs-cache`, `x-nextjs-prerender`, the `Vary` token set, `x-middleware-*`, RSC behaviour, App Router vs Pages Router, Turbopack detection, `polyfills-<hash>` version mapping |
+| **Sensitive paths** | 38 entries: `/_next/data/<buildId>`, `/_next/webpack-hmr`, `/_next/image`, `build-manifest.json`, `app-build-manifest.json`, `.next/server/*`, `next.config.*`, `.env*`, `package.json`, `package-lock.json`, NextAuth endpoints |
+| **CVEs** | 91 bundled advisories with semver ranges and 8 live, non-destructive probes; every verdict is `vulnerable`, `not_vulnerable` or `inconclusive` |
+| **Misconfigurations** | Security headers, cookie flags, CORS, verbose stack traces, exposed dev server, public source maps |
+| **SSRF** | Image optimiser fetcher and reflected redirect parameters, reported in their own category instead of being mixed with CVEs |
+| **Best practices** | Next.js production guidance: `poweredByHeader`, `productionBrowserSourceMaps`, HSTS, `Cache-Control`, nonce-based CSP, route-level authorization |
+| **Reporting** | JSON, Markdown and SARIF with evidence, remediation, references and copy-paste POC commands — whether the target is vulnerable or not |
+
+---
 
 ## Install
 
@@ -28,53 +59,197 @@ Generic scanners send a list of paths and stop. NextHawk understands how Next.js
 git clone https://github.com/Mehran-Seifalinia/NextHawk.git
 cd NextHawk
 python -m venv .venv
-.venv\Scripts\activate          # Windows
-# source .venv/bin/activate     # Linux and macOS
+```
+
+```powershell
+# Windows
+.venv\Scripts\activate
+```
+
+```bash
+# Linux and macOS
+source .venv/bin/activate
+```
+
+```bash
 pip install -e .
 ```
 
-Requirements: Python 3.11 or newer.
+Requires **Python 3.11 or newer**. Dependencies: `httpx`, `pyyaml`, `rich`.
+
+---
 
 ## Quick start
 
 ```bash
+# Fingerprint and run every check
 nexthawk scan https://example.com
-nexthawk scan https://example.com --version-override 15.1.0
-nexthawk scan https://example.com --checks cve,misconfig --output reports/example
+
+# Only the CVE engine, with a known version
+nexthawk scan https://example.com --version-override 15.1.0 --checks cve
+
+# Write JSON, Markdown and SARIF
+nexthawk scan https://example.com --format json,md,sarif --output reports/example
+
+# Show the plan without sending a single request
 nexthawk scan https://example.com --dry-run
 ```
 
-Every scan writes `reports/nexthawk.json` and `reports/nexthawk.md` by default and prints a
-summary:
+---
+
+## What the output looks like
 
 ```text
-target      : https://example.com
+target      : https://nextjs.org
 next.js     : yes
-version     : 15.1.0 (firm)
-router      : pages
-build id    : nExTh4wKt3stBui1d
-requests    : 41
-findings    : critical=2, medium=3, low=11, info=5
-cve verdict : 1 vulnerable, 1 reported
-report      : reports/nexthawk.json
-report      : reports/nexthawk.md
+version     : unknown (tentative)
+router      : app
+requests    : 50
+findings    : info=3, low=1
+cve verdict : 0 vulnerable, 0 reported
 ```
 
-Add `--format json,md,sarif` to also produce a SARIF 2.1.0 log that GitHub code scanning
-accepts. Use `--no-color` for a plain-text summary in CI logs.
+```text
+                                    findings
+┌──────────┬────────────────┬───────────────────────────────────────┬─────────┐
+│ severity │ category       │ id                                    │ verdict │
+├──────────┼────────────────┼───────────────────────────────────────┼─────────┤
+│ low      │ ssrf           │ Image optimiser is reachable and      │ -       │
+│          │                │ fetches server-side                   │         │
+│ info     │ cve            │ Next.js version could not be          │ -       │
+│          │                │ determined, CVE evaluation skipped    │         │
+│ info     │ misconfig      │ Missing Permissions-Policy            │ -       │
+└──────────┴────────────────┴───────────────────────────────────────┴─────────┘
+summary     : info=3, low=1
+no confirmed CVE on this target
+```
 
-Every finding answers four questions: what was observed, why it matters, how to fix it, and
-how to reproduce it. Findings are grouped by category, so a reviewer sees `cve`, `misconfig`,
-`ssrf`, `sensitive_path`, `info_disclosure` and `best_practice` separately instead of one
-undifferentiated list. The report is written whether or not the target is vulnerable:
+Every finding answers four questions:
 
-- when vulnerable, the evidence pair and a copy-paste `curl` reproduction are included;
-- when not vulnerable, the JSON report keeps the `not_vulnerable` and `inconclusive`
-  verdicts per advisory, so a clean result is reproducible rather than an absence of data.
+1. **What was observed** — the request and response pair, trimmed.
+2. **Why it matters** — the concrete impact, not a generic paragraph.
+3. **How to fix it** — the Next.js specific remediation.
+4. **How to reproduce it** — a copy-paste command.
+
+Findings are grouped by category, so a reviewer sees `cve`, `misconfig`, `ssrf`,
+`sensitive_path`, `info_disclosure` and `best_practice` separately. The report is produced
+whether or not the target is vulnerable: when clean, the JSON keeps the `not_vulnerable`
+and `inconclusive` verdicts per advisory, so a negative result is reproducible rather than
+an absence of data.
+
+---
+
+## Checks
+
+| Check | Flag | What it inspects |
+| --- | --- | --- |
+| `paths` | `--checks paths` | 38 Next.js specific files and endpoints |
+| `misconfig` | `--checks misconfig` | Headers, cookies, CORS, error verbosity, dev mode, source maps |
+| `cve` | `--checks cve` | Advisory ranges plus live probes |
+| `best-practice` | `--checks best-practice` | Production guidance from the Next.js documentation |
+| `ssrf` | `--checks ssrf` | Image optimiser fetcher, reflected redirect parameters |
+
+Select a subset with a comma-separated list:
+
+```bash
+nexthawk scan https://example.com --checks cve,misconfig
+```
+
+---
+
+## Fingerprinting
+
+NextHawk does not guess. It collects signals and reports how strong each one is:
+
+| Signal | What it reveals | Reliability |
+| --- | --- | --- |
+| `__NEXT_DATA__` payload | Pages Router, `buildId`, page props | high |
+| Flight payload `buildId` | App Router build identity | high |
+| `x-powered-by: Next.js` | Framework only, **never** a version | high for presence |
+| `x-nextjs-cache`, `x-nextjs-prerender` | Caching and prerender behaviour; the prerender header appears on 15+ | medium |
+| `Vary` token set | `next-router-segment-prefetch` marks the 15+ generation | high for major |
+| RSC behaviour (`RSC: 1`) | 16+ redirects to `?_rsc`; 13–15 answer with `text/x-component` | high for major |
+| Turbopack chunks | `/_next/static/immutable/chunks/` and random chunk names | presence only |
+| `polyfills-<hash>.js` | A version key that is stable across builds | medium |
+| Error page strings | `Next.js <version>` when the app leaks it | high when present |
+
+When the version cannot be read, NextHawk says so instead of guessing:
+
+```text
+info  cve  Next.js version could not be determined, CVE evaluation skipped
+```
+
+It does **not** list 91 advisories as "possibly applicable". That is noise, not a finding.
+Re-run with `--version-override` after reading `next/package.json` or the lockfile.
+
+---
+
+## CVE engine
+
+The bundled database lives in `nexthawk/data/cves.yaml`:
+
+| | |
+| --- | --- |
+| Advisories | **91** |
+| Severity spread | 7 critical, 32 high, 43 medium, 9 low |
+| Categories | `dos` 24, `cache_poisoning` 16, `information_disclosure` 12, `other` 10, `auth_bypass` 8, `ssrf` 6, `xss` 6, `rce` 6, `path_traversal` 3 |
+| Live probes | **8** |
+| Manual detection ideas | **91** |
+
+A verdict is `vulnerable` only when the evidence supports it:
+
+- the version falls inside the affected range, **and**
+- the live probe confirms the behaviour, or the advisory has no probe and the version is a
+  firm match.
+
+### Live probes
+
+All eight are non-destructive: they compare two responses and never write data.
+
+| Probe | Advisory | Technique |
+| --- | --- | --- |
+| `middleware_bypass` | CVE-2025-29927 | Request a protected route with and without `x-middleware-subrequest` |
+| `host_header_ssrf` | CVE-2024-34351 | Detect Server Action identifiers without redirecting anywhere |
+| `cache_header` | CVE-2024-46982 | Observe `x-nextjs-cache` to confirm ISR is active |
+| `image_optimizer` | CVE-2024-47831 | Same-origin image request, never a foreign host |
+| `error_page_xss` | CVE-2018-18282, CVE-2022-23646 | Send an HTML marker and check whether it is reflected escaped |
+| `static_traversal` | CVE-2017-16877, CVE-2018-6184 | Traverse toward a file that must not be served |
+
+### Manual verification
+
+83 advisories have no safe automated probe. Each one still carries a `detection_idea`: the
+concrete verification path from the advisory research, printed under the evidence so a
+reviewer can confirm the result by hand.
+
+### Semver handling
+
+Several advisories publish canary-bound ranges such as `>=15.0.1-canary.0` with no upper
+bound. Taken literally those ranges match every later stable release. NextHawk treats an
+unbounded prerelease range as applying to prereleases of that major only — this is what
+keeps a patched `16.5.3` at zero findings. `tests/test_advisories.py` pins the behaviour.
+
+### Querying and updating
+
+```bash
+# What affects this version?
+nexthawk cves --version 14.2.20
+
+# Details for one advisory
+nexthawk cves --cve CVE-2025-29927
+
+# Refresh from NVD (explicit network access, optional NVD_API_KEY)
+nexthawk update-db --from-nvd --dry-run
+nexthawk update-db --from-nvd
+```
+
+Curated entries are never overwritten by a sync: records fetched from NVD are appended with
+the tag `unreviewed` so a human can add a real probe.
+
+---
 
 ## Authenticated scans
 
-NextHawk replays a session so that authenticated routes are scanned instead of skipped.
+NextHawk replays a session so authenticated routes are scanned instead of skipped.
 
 ```bash
 # Bearer token
@@ -93,112 +268,84 @@ nexthawk scan https://app.example.com --basic "user:password"
 nexthawk scan https://app.example.com -H "x-api-key: secret" -H "x-tenant: acme"
 ```
 
-Credentials are never written to the report; only the number of cookies and the header
-names are recorded.
+Credentials are never written to the report; only the number of cookies and the header names
+are recorded.
 
-## CVE engine
+---
 
-The bundled database lives in `nexthawk/data/cves.yaml`. Each advisory declares a semver
-range and, optionally, a detection probe:
+## Reports
 
-```yaml
-- id: CVE-2025-29927
-  severity: critical
-  affected:
-    - { introduced: "12.0.0", fixed: "12.3.5" }
-    - { introduced: "13.0.0", fixed: "13.5.9" }
-    - { introduced: "14.0.0", fixed: "14.2.25" }
-    - { introduced: "15.0.0", fixed: "15.2.3" }
-  detection:
-    type: middleware_bypass
-    marker_header: x-middleware-subrequest
-```
-
-The database ships with 91 advisories covering the `next` package from 2017 to the current
-2026 releases. Every range was copied from the GitHub Advisory API and cross-checked
-against CVE.org; `nexthawk/data/curated.yaml` adds hand-written detection probes on top.
-`scripts/build_cve_db.py` regenerates `cves.yaml` from the verified research file, and
-`tests/test_advisories.py` fails the build if an advisory is malformed or if a known
-patched version becomes flagged again.
-
-A verdict is `vulnerable` only when the evidence supports it:
-
-- the version falls inside the affected range, **and**
-- the live probe confirms the behaviour, or the advisory has no probe and the version is a
-  firm match.
-
-Eight advisories ship with a live, non-destructive probe: the middleware bypass
-(`CVE-2025-29927`), Host-header SSRF (`CVE-2024-34351`), cache header observation
-(`CVE-2024-46982`), image-optimiser reachability (`CVE-2024-47831`), reflected error-page
-XSS (`CVE-2018-18282`, `CVE-2022-23646`) and static-namespace traversal (`CVE-2017-16877`,
-`CVE-2018-6184`). Each probe compares two responses and never writes data.
-
-Advisories without a safe probe still carry a `detection_idea`: the concrete manual
-verification path from the advisory research, which the report prints under the evidence so
-a reviewer can confirm the result by hand.
-
-If the version cannot be determined, every advisory is reported as `inconclusive` instead
-of guessing. If a confirming probe would change state, it is skipped unless
-`--allow-intrusive` is passed, and the finding explains that the range matched but the
-probe was withheld.
-
-Version ranges need real semver precedence: several advisories list canary-bound ranges
-such as `>=15.0.1-canary.0` with no upper bound. Taken literally those ranges match every
-later stable release, so NextHawk treats an unbounded prerelease range as applying to
-prereleases of that major only. This is what keeps a patched `16.5.3` at zero findings.
+| Format | File | Use |
+| --- | --- | --- |
+| JSON | `.json` | Machine reading, full per-advisory verdicts including negative results |
+| Markdown | `.md` | Human review, pull request comment, issue |
+| SARIF | `.sarif` | GitHub code scanning (`upload-sarif`) |
 
 ```bash
-# What affects this version?
-nexthawk cves --version 14.2.20
-
-# Details for one advisory
-nexthawk cves --cve CVE-2025-29927
-
-# Refresh from NVD (explicit network access, optional NVD_API_KEY)
-nexthawk update-db --from-nvd --dry-run
-nexthawk update-db --from-nvd
+nexthawk scan https://example.com --format json,md,sarif --output reports/example
 ```
 
-Curated entries are never overwritten by a sync: records fetched from NVD are appended with
-the tag `unreviewed` so that a human can add a real probe.
+Exit codes: `0` clean, `1` findings at or above `--fail-on` (default `high`), `2` error.
+This makes NextHawk usable as a pipeline gate:
 
-## Checks
+```bash
+nexthawk scan https://staging.example.com --fail-on medium --format sarif --output reports/scan
+```
 
-| Check | Flag | What it inspects |
-| --- | --- | --- |
-| `paths` | `--checks paths` | 38 Next.js specific files and endpoints |
-| `misconfig` | `--checks misconfig` | Headers, cookies, CORS, error verbosity, dev mode, source maps |
-| `cve` | `--checks cve` | Advisory ranges plus live probes |
-| `best-practice` | `--checks best-practice` | Production guidance from the Next.js documentation |
-| `ssrf` | `--checks ssrf` | Image optimiser fetcher, reflected redirect parameters |
+---
 
 ## Safety model
 
-- **Scope enforcement**: requests outside the target host (or the patterns given with
-  `--scope`) raise an error before a packet is sent.
-- **Private targets**: loopback and private addresses require `--allow-private`.
-- **Intrusive probes**: state-changing checks require `--allow-intrusive`.
-- **Rate limiting**: `--rate` caps requests per second (default 5).
-- **Dry run**: `--dry-run` prints the plan without sending anything.
-- **Exit codes**: `0` clean, `1` findings at or above `--fail-on` (default `high`), `2` error.
+- **Scope enforcement** — requests outside the target host (or `--scope` patterns) raise an
+  error before a packet is sent.
+- **Private targets** — loopback and private addresses require `--allow-private`.
+- **Intrusive probes** — state-changing checks require `--allow-intrusive`.
+- **Rate limiting** — `--rate` caps requests per second (default 5).
+- **Dry run** — `--dry-run` prints the plan without sending anything.
 
-What NextHawk never does:
+NextHawk never:
 
-- It does not brute force credentials, upload payloads, delete data or run an exploit chain.
-- It does not point the image optimiser or any redirect at a third-party host.
-- It does not write cookies or tokens into the report; only header names and cookie counts.
-- It does not scan a host outside `--scope`, even if a response links to one.
+- brute forces credentials, uploads payloads, deletes data or runs an exploit chain;
+- points the image optimiser or any redirect at a third-party host;
+- writes cookies or tokens into the report;
+- scans a host outside `--scope`, even if a response links to one.
+
+---
+
+## How the data was verified
+
+The advisory database was built from the GitHub Advisory API
+(`ecosystem=npm`, `affects=next`), cross-checked against CVE.org. Ranges, fixed versions,
+severities and reference URLs were copied programmatically — nothing was retyped by hand.
+
+Two entries were deliberately excluded:
+
+| Identifier | Reason |
+| --- | --- |
+| `CVE-2021-37866` | The CVE.org record assigns it to Mattermost Boards, not Next.js |
+| `CVE-2023-46729` | It is a `@sentry/nextjs` tunnel-endpoint SSRF, not a `next` package issue |
+
+Two corrections were applied after review:
+
+- `CVE-2025-29927` starts at `12.0.0`, not `11.1.4`.
+- `CVE-2022-23646` is classified as `xss`, matching the advisory text.
+
+Four critical RCE advisories have no CVE at all and are keyed by GHSA identifier instead of
+an invented one. Full details: [docs/VERIFICATION.md](docs/VERIFICATION.md).
+
+---
 
 ## Development
 
 ```bash
 pip install -e ".[dev]"
+python -m ruff check nexthawk tests examples scripts
 python -m pytest tests -q
 python examples/demo.py --vulnerable --intrusive --maps --env
 ```
 
 `examples/fake_next_site.py` is a local fake Next.js deployment used by the test suite; it
-never touches the network. The demo above scans it and writes `reports/demo.{json,md}`.
+never touches the network. The demo scans it and writes `reports/demo.{json,md}`.
 
 ### Rebuilding the advisory database
 
@@ -208,22 +355,35 @@ python scripts/enrich_cvss.py
 python -m pytest tests/test_advisories.py -q
 ```
 
-`build_cve_db.py` regenerates `nexthawk/data/cves.yaml` from the verified research file and
-merges `nexthawk/data/curated.yaml` on top. `enrich_cvss.py` fills in CVSS scores from the
-GitHub Advisory API. The advisory tests fail if a range is malformed or if a patched release
-becomes flagged again, so a bad rebuild cannot ship silently. See
-[docs/VERIFICATION.md](docs/VERIFICATION.md) for how the data was checked.
+`build_cve_db.py` regenerates `cves.yaml` from the verified research file and merges
+`curated.yaml` on top. `enrich_cvss.py` fills in CVSS scores from the GitHub Advisory API.
+The advisory tests fail if a range is malformed, if a detection type has no registered
+probe, or if a patched release becomes flagged again.
+
+---
 
 ## Adding a check
 
-1. Add the entry to `nexthawk/data/paths.yaml` (path checks) or to `nexthawk/data/cves.yaml`
+1. Add the entry to `nexthawk/data/paths.yaml` (path checks) or `nexthawk/data/cves.yaml`
    (CVEs).
 2. If the advisory needs a live probe, implement it in `nexthawk/checks/cve_checks.py` and
    register it in `PROBES`.
 3. Add a pytest case against `examples/fake_next_site.py` so the behaviour stays verifiable.
 
-`tests/test_advisories.py` also asserts that every detection type used in the database has a
+`tests/test_advisories.py` asserts that every detection type used in the database has a
 registered probe, and that every advisory carries a manual detection idea.
+
+---
+
+## Known limitations
+
+- An App Router deployment served by Turbopack does not expose its version. NextHawk reports
+  an explicit `cve:version-undetermined` finding; use `--version-override` for a real CVE
+  verdict.
+- 83 of 91 advisories are version-only; their `detection_idea` is manual.
+- The `polyfills-<hash>` version table currently holds three entries.
+
+---
 
 ## License
 

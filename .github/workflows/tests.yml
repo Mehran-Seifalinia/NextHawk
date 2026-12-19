@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   test:
+    name: test (${{ matrix.os }}, py${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -28,11 +29,101 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
-      - name: Validate the advisory database
-        run: python -m nexthawk.cli cves --version 15.1.0
       - name: CLI help
         run: python -m nexthawk.cli --help
-      - name: Dry run
+      - name: Lint
+        run: python -m ruff check nexthawk tests examples scripts
+      - name: Dry run sends nothing
         run: python -m nexthawk.cli scan https://example.com --dry-run
+      - name: Query the advisory database
+        run: python -m nexthawk.cli cves --version 15.1.0
       - name: Tests
         run: python -m pytest tests -q
+
+  package:
+    name: build the package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build tooling
+        run: python -m pip install --upgrade pip build
+      - name: Build
+        run: python -m build
+      - name: Check the wheel contains the data files
+        run: |
+          python - <<'PY'
+          import zipfile, pathlib, sys
+          wheels = list(pathlib.Path("dist").glob("*.whl"))
+          if not wheels:
+              sys.exit("no wheel produced")
+          names = zipfile.ZipFile(wheels[0]).namelist()
+          required = [
+              "nexthawk/data/cves.yaml",
+              "nexthawk/data/paths.yaml",
+              "nexthawk/data/curated.yaml",
+              "nexthawk/data/polyfills_hashes.json",
+          ]
+          missing = [item for item in required if item not in names]
+          if missing:
+              sys.exit(f"wheel is missing data files: {missing}")
+          print(f"{len(names)} files packaged, data files present")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  docs:
+    name: repository hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every tracked file is English
+        run: |
+          python - <<'PY'
+          import pathlib, subprocess, sys
+          files = subprocess.run(
+              ["git", "ls-files"], capture_output=True, text=True, check=True
+          ).stdout.split()
+          offenders = []
+          for name in files:
+              path = pathlib.Path(name)
+              try:
+                  text = path.read_text(encoding="utf-8")
+              except (UnicodeDecodeError, OSError):
+                  continue
+              if any("\u0600" <= ch <= "\u06ff" for ch in text):
+                  offenders.append(name)
+          if offenders:
+              sys.exit(f"non-English text found in: {offenders}")
+          print(f"checked {len(files)} files, all English")
+          PY
+      - name: No credentials committed
+        run: |
+          python - <<'PY'
+          import pathlib, re, subprocess, sys
+          patterns = [
+              "gh" + r"p_[A-Za-z0-9]{36}",
+              "github" + r"_pat_[A-Za-z0-9_]{22,}",
+              "gh" + r"o_[A-Za-z0-9]{36}",
+          ]
+          files = subprocess.run(
+              ["git", "ls-files"], capture_output=True, text=True, check=True
+          ).stdout.split()
+          hits = []
+          for name in files:
+              try:
+                  text = pathlib.Path(name).read_text(encoding="utf-8")
+              except (UnicodeDecodeError, OSError):
+                  continue
+              for pattern in patterns:
+                  if re.search(pattern, text):
+                      hits.append(name)
+                      break
+          if hits:
+              sys.exit(f"possible credential in: {hits}")
+          print("no token pattern found")
+          PY

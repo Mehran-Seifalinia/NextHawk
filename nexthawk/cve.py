@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from nexthawk.models import Confidence, Severity, Verdict
 from nexthawk.version import Version, parse_version
@@ -95,7 +96,7 @@ class Advisory:
         return str(min(usable)) if usable else fixes[0]
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> "Advisory":
+    def from_dict(cls, raw: dict[str, Any]) -> Advisory:
         required = {"id", "title", "severity", "affected"}
         missing = required - raw.keys()
         if missing:
@@ -232,7 +233,7 @@ class AdvisoryDatabase:
         return None
 
     @classmethod
-    def load(cls, path: Path | None = None) -> "AdvisoryDatabase":
+    def load(cls, path: Path | None = None) -> AdvisoryDatabase:
         resolved = path or DB_PATH
         if resolved.suffix in {".json"}:
             payload = json.loads(resolved.read_text(encoding="utf-8"))

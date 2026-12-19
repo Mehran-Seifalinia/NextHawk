@@ -8,7 +8,7 @@ gated behind :class:`~nexthawk.policy.SafetyPolicy.require_intrusive`.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from nexthawk.cve import Advisory, CveResult, ProbeOutcome
@@ -184,7 +184,7 @@ def probe_error_page_xss(client: HttpClient, advisory: Advisory) -> ProbeOutcome
     if probe.error:
         return ProbeOutcome(Verdict.INCONCLUSIVE, Confidence.TENTATIVE, "Error page unreachable.")
     body = probe.text or ""
-    if f"<img src=x>" in body:
+    if "<img src=x>" in body:
         return ProbeOutcome(
             verdict=Verdict.VULNERABLE,
             confidence=Confidence.CONFIRMED,

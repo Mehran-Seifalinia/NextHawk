@@ -66,7 +66,7 @@ class AuthConfig:
         cookie_file: Path | None = None,
         basic: str | None = None,
         headers: list[str] | None = None,
-    ) -> "AuthConfig":
+    ) -> AuthConfig:
         config = cls()
         if token:
             config.headers["Authorization"] = f"Bearer {token}"

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem in NextHawk
+    url: https://github.com/Mehran-Seifalinia/NextHawk/security/advisories/new
+    about: Please report vulnerabilities in this tool privately, not as a public issue.
+  - name: Question about usage
+    url: https://github.com/Mehran-Seifalinia/NextHawk/discussions
+    about: Ask usage questions in Discussions.

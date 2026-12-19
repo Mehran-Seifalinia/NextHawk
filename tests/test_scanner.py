@@ -13,7 +13,7 @@ from examples.fake_next_site import FakeNextConfig, FakeNextSite  # noqa: E402
 from nexthawk.auth import AuthConfig  # noqa: E402
 from nexthawk.models import Category, Severity, Verdict  # noqa: E402
 from nexthawk.policy import SafetyPolicy, Scope  # noqa: E402
-from nexthawk.scanner import ScanOptions, Scanner  # noqa: E402
+from nexthawk.scanner import Scanner, ScanOptions  # noqa: E402
 
 
 def _scan(

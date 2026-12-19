@@ -10,14 +10,14 @@ from __future__ import annotations
 import json
 import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
 import yaml
 
-from nexthawk.cve import DATA_DIR, DB_PATH
+from nexthawk.cve import DB_PATH
 
 NVD_ENDPOINT = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 DEFAULT_KEYWORD = "next.js"
@@ -62,7 +62,7 @@ def _references(cve: dict[str, Any]) -> list[str]:
 
 def fetch_recent(keyword: str = DEFAULT_KEYWORD, days: int = 120) -> list[dict[str, Any]]:
     """Fetch CVE records that mention Next.js in the last ``days`` days."""
-    end = datetime.now(timezone.utc)
+    end = datetime.now(UTC)
     start = end - timedelta(days=days)
     params = {
         "keywordSearch": keyword,
@@ -122,7 +122,7 @@ def merge(records: list[dict[str, Any]], existing: dict[str, Any]) -> tuple[dict
         )
         known.add(cve_id.upper())
         added += 1
-    existing.setdefault("meta", {})["updated"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    existing.setdefault("meta", {})["updated"] = datetime.now(UTC).strftime("%Y-%m-%d")
     return existing, added
 
 

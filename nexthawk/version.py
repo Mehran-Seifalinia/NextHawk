@@ -32,7 +32,7 @@ class Version:
     raw: str = ""
 
     @classmethod
-    def parse(cls, text: str) -> "Version | None":
+    def parse(cls, text: str) -> Version | None:
         if not text:
             return None
         match = _SEMVER_RE.match(text)
@@ -89,7 +89,7 @@ class Version:
         base = f"{self.major}.{self.minor}.{self.patch}"
         return f"{base}-{'.'.join(self.pre)}" if self.pre else base
 
-    def bump(self, part: str) -> "Version":
+    def bump(self, part: str) -> Version:
         """Return a version with one component zeroed, for coarse matching."""
         if part == "major":
             return Version(self.major, 0, 0)
