@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-19
+
+### Fixed
+
+- The redirect check reported a relative `Location` that merely carried the parameter, for
+  example `/normal/?next=//evil.example/`. A relative target never leaves the origin, so it
+  is not an open redirect. The check now requires an absolute or scheme-relative target on a
+  different host, and compares against the baseline redirect when one exists.
+
+### Added
+
+- `tests/test_redirect_check.py` with fifteen cases across relative, absolute, same-host and
+  fixed-canonical redirects, so the check is pinned in both directions.
+
 ## [0.2.2] - 2026-12-19
 
 ### Fixed
@@ -163,7 +177,9 @@ All notable changes to this project are documented here. The format follows
   an App Router deployment served by Turbopack is best effort.
 - Credentials are never written to a report; only header names and cookie counts are recorded.
 
-[Unreleased]: https://github.com/Mehran-Seifalinia/NextHawk/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/Mehran-Seifalinia/NextHawk/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.2.3
+[0.2.2]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.2.2
 [0.2.1]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.2.0
 [0.1.1]: https://github.com/Mehran-Seifalinia/NextHawk/releases/tag/v0.1.1

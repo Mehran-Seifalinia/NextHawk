@@ -3,10 +3,27 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from nexthawk.http import HttpClient
 from nexthawk.models import Category, Confidence, Evidence, Finding, Severity
+
+
+def _is_cross_origin(location: str) -> bool:
+    """True when a Location header would send the browser to another origin.
+
+    A relative path stays on the same host no matter what is appended to it, so
+    ``/normal/?next=//evil.example/`` is not an open redirect: the browser
+    requests ``/normal/`` from the original origin. Only an absolute URL or a
+    scheme-relative ``//host`` form can cross the origin boundary.
+    """
+    value = location.strip()
+    if not value:
+        return False
+    if value.startswith(("//", "\\\\", "/\\")):
+        return True
+    parsed = urlparse(value)
+    return bool(parsed.scheme and parsed.netloc)
 
 
 @dataclass
@@ -19,6 +36,14 @@ class SsrfScanner:
     """
 
     client: HttpClient
+
+    def _same_host(self, location: str) -> bool:
+        """True when an absolute Location points back at the scanned host."""
+        target = urlparse(self.client.base_url).hostname or ""
+        candidate = urlparse(location).hostname or ""
+        if not candidate or not target:
+            return False
+        return candidate.lower().lstrip(".") == target.lower().lstrip(".")
 
     def scan(self) -> list[Finding]:
         findings: list[Finding] = []
@@ -80,11 +105,12 @@ class SsrfScanner:
         parameter is compared first.
         """
         marker = "nexthawk-redirect-probe.example"
-        variants = (
-            "/?next=" + marker,
-            "/?redirect=" + marker,
-            "/?returnTo=" + marker,
-            "/?callbackUrl=" + marker,
+        # The value is sent as a scheme-relative URL, because that is what an
+        # open redirect actually needs to reach a foreign host.
+        hostile = f"//{marker}/"
+        variants = tuple(
+            f"/?{name}={hostile}"
+            for name in ("next", "redirect", "returnTo", "callbackUrl", "returnUrl", "url")
         )
         baseline = self.client.get("/")
         baseline_location = baseline.header("location").strip()
@@ -99,6 +125,15 @@ class SsrfScanner:
             # The parameter must appear in the target; otherwise the redirect is
             # unrelated to it.
             if marker not in location:
+                continue
+            # A relative Location never leaves the origin, even when the value is
+            # appended to it. "/normal/?next=//evil/" sends the browser to
+            # /normal/ on the same host, which is not an open redirect.
+            if not _is_cross_origin(location):
+                continue
+            # A host of the target itself, spelled out in absolute form, is not a
+            # foreign destination either.
+            if self._same_host(location):
                 continue
             # And it must differ from the answer the same request gets without
             # the parameter, so a fixed canonical redirect is not reported.
